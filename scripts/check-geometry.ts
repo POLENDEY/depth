@@ -196,6 +196,7 @@ async function main() {
   assertFlexi();
   assertClicker();
   await assertModelClicker();
+  assertBottleCase();
 
   model.text.dispose();
   model.base.dispose();
@@ -518,6 +519,62 @@ async function assertModelClicker() {
   console.log("model-clicker cube", print.width.toFixed(1), "x", print.height.toFixed(1), "x", print.depth.toFixed(1), "sample from", least, "mm");
   for (const built of [print, preview, lower, straight, drilled, moved, ...tipped, sample]) disposeModel(built);
   cube.dispose();
+}
+
+// Settings that would bore through the model, thin the lip or dig past the case's end are
+// adopted to what the model can take, and the change is reported.
+function assertBottleCase() {
+  const product = PRODUCTS.find((entry) => entry.slug === "bottle-case");
+  if (!product) throw new Error("Bottle case is missing from the catalog");
+  const broken = /breaks through|thinner than|only .* mm deep/;
+  const over = buildProduct(
+    "bottle-case",
+    null,
+    {
+      ...product.settings,
+      text: "",
+      housingBore: 120,
+      capBore: 120,
+      housingDepth: 245,
+      capDepth: 245,
+      lipWall: 5,
+      fitGap: 0.8,
+      casePushHoleDiameter: 20,
+    },
+    "preview",
+  );
+  const still = over.warnings.filter((warning) => broken.test(warning));
+  if (still.length) throw new Error(`Bottle case did not auto-fit: ${still[0]}`);
+  if (!over.warnings[0]?.startsWith("Auto-fit to the model")) throw new Error("Bottle case auto-fit is not reported");
+  if (openEdges(over.base) || openEdges(over.text)) throw new Error("Auto-fitted bottle case is not watertight");
+  // An inside depth is honoured by growing the part, never by shrinking the number.
+  const grown = buildProduct(
+    "bottle-case",
+    null,
+    { ...product.settings, text: "", caseHousingHeight: 62, caseCapHeight: 22, housingDepth: 80, capDepth: 26, caseLoop: false },
+    "preview",
+  );
+  const note = grown.warnings[0] ?? "";
+  if (!note.includes("The housing is 75.8 mm tall") || !note.includes("The cap is 26.8 mm tall")) {
+    throw new Error(`Bottle case did not grow for its inside depths: ${note}`);
+  }
+  if (!grown.warnings[1]?.includes("= 102.6 mm tall closed")) {
+    throw new Error(`Bottle case with those depths is ${grown.warnings[1]}`);
+  }
+  const printOver = buildProduct(
+    "bottle-case",
+    null,
+    { ...product.settings, text: "", housingBore: 120, capBore: 120, lipWall: 5, fitGap: 0.8 },
+    "print",
+  );
+  const printStill = printOver.warnings.filter((warning) => broken.test(warning));
+  if (printStill.length) throw new Error(`Bottle case print did not auto-fit: ${printStill[0]}`);
+  if (openEdges(printOver.base) || openEdges(printOver.text)) throw new Error("Auto-fitted bottle case print is not watertight");
+  console.log(`  bottle case auto-fit: ${over.width.toFixed(1)} x ${over.height.toFixed(1)} x ${over.depth.toFixed(1)} mm`);
+  for (const built of [over, printOver, grown]) {
+    built.text.dispose();
+    built.base.dispose();
+  }
 }
 
 function assertClicker() {

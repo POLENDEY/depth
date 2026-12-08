@@ -2717,21 +2717,29 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
   const { CrossSection, Manifold } = manifoldKernel();
   const preview = quality === "preview";
   const fine = preview ? 48 : 96;
-  const cut = clamp(settings.caseHousingHeight, 5, 240);
-  const height = cut + clamp(settings.caseCapHeight, 5, 240);
-  const scale = height / model.height;
+  const askedCut = clamp(settings.caseHousingHeight, 5, 240);
+  const askedCapHeight = clamp(settings.caseCapHeight, 5, 240);
   const lip = clamp(settings.lipHeight, 0, 15);
   const flush = lip === 0;
-  const lipWall = clamp(settings.lipWall, 0.8, 5);
-  const gap = clamp(settings.fitGap, 0.05, 0.8);
-  const housingRadius = clamp(settings.housingBore, 4, 120) / 2;
-  const capRadius = clamp(settings.capBore, 4, 120) / 2;
+  // A pocket needs a floor or ceiling wall at its end, so the part grows to hold the depth
+  // asked for instead of the depth shrinking to fit the part.
+  const deep = clamp(settings.housingDepth, 2, 245);
+  const capDeep = clamp(settings.capDepth, 2, 245);
+  const cut = Math.max(askedCut, deep + CASE_WALL - lip);
+  const capHeight = Math.max(askedCapHeight, capDeep + CASE_WALL);
+  const height = cut + capHeight;
+  const scale = height / model.height;
+  const askedWall = clamp(settings.lipWall, 0.8, 5);
+  const askedGap = clamp(settings.fitGap, 0.05, 0.8);
+  let lipWall = askedWall;
+  let gap = askedGap;
+  let housingRadius = clamp(settings.housingBore, 4, 120) / 2;
+  let capRadius = clamp(settings.capBore, 4, 120) / 2;
   const lipTop = cut + lip;
-  const housingFloor = lipTop - clamp(settings.housingDepth, 2, 245);
-  const capCeiling = cut + clamp(settings.capDepth, 2, 245);
-  const floor = Math.max(CASE_WALL, housingFloor);
-  const ceiling = Math.min(height - CASE_WALL, capCeiling);
+  const floor = Math.max(CASE_WALL, lipTop - deep);
+  const ceiling = Math.min(height - CASE_WALL, cut + capDeep);
   const problems: string[] = [];
+  const fitted: string[] = [];
   if (model.repair?.kind === "welded") {
     problems.push("Your model had small gaps, doubled walls, or loose bits, so it was repaired automatically.");
   } else if (model.repair?.kind === "rebuilt") {
@@ -2739,11 +2747,15 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       `Your model had holes in its surface, so it was rebuilt as a solid with about ${(model.repair.detail * scale).toFixed(1)} mm detail.`,
     );
   }
-  if (floor > housingFloor) {
-    problems.push(`The housing is only ${(lipTop - floor).toFixed(1)} mm deep inside, so a ${CASE_WALL} mm floor stays under the bore.`);
+  if (cut > askedCut) {
+    fitted.push(
+      `The housing is ${cut.toFixed(1)} mm tall, not ${askedCut.toFixed(1)} mm, so its ${deep.toFixed(1)} mm inside depth keeps a ${CASE_WALL} mm floor.`,
+    );
   }
-  if (ceiling < capCeiling) {
-    problems.push(`The cap is only ${(ceiling - cut).toFixed(1)} mm deep inside, so a ${CASE_WALL} mm top stays over the bore.`);
+  if (capHeight > askedCapHeight) {
+    fitted.push(
+      `The cap is ${capHeight.toFixed(1)} mm tall, not ${askedCapHeight.toFixed(1)} mm, so its ${capDeep.toFixed(1)} mm inside depth keeps a ${CASE_WALL} mm top.`,
+    );
   }
 
   const temps: { delete(): void }[] = [];
@@ -2753,8 +2765,31 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
   };
   try {
     const body = keep(modelSolid(id, model.positions, preview).scale(scale));
-    const box = body.boundingBox();
-    const section = keep(body.slice(cut));
+    const modelBox = body.boundingBox();
+    // The case is a plain square box around the object, so it always prints as a solid case: a
+    // thin or hollow object never turns into fins or a shell. Its width and depth are the same,
+    // taken from the object's longer side so it still fits inside; only the height follows the
+    // settings.
+    const side = Math.max(8, modelBox.max[0] - modelBox.min[0], modelBox.max[1] - modelBox.min[1]);
+    // Sharp square corners, matching the sample block: no border radius.
+    const outline = [
+      [-side / 2, -side / 2],
+      [side / 2, -side / 2],
+      [side / 2, side / 2],
+      [-side / 2, side / 2],
+    ] as [number, number][];
+    const caseSolid = keep(
+      keep(new CrossSection([outline], "EvenOdd"))
+        .extrude(modelBox.max[2] - modelBox.min[2])
+        .translate(
+          (modelBox.min[0] + modelBox.max[0]) / 2,
+          (modelBox.min[1] + modelBox.max[1]) / 2,
+          modelBox.min[2],
+        ),
+    );
+    // Everything below measures the case itself, so text and cuts sit on its own faces.
+    const box = caseSolid.boundingBox();
+    const section = keep(caseSolid.slice(cut));
     if (section.isEmpty()) throw new Error("There's nothing to cut at that height. Move the cut.");
     const rect = section.bounds();
     const cx = (rect.min[0] + rect.max[0]) / 2;
@@ -2766,23 +2801,84 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
     const breaksOut = (radius: number, from: number, to: number) => {
       for (let step = 0; step <= 4; step += 1) {
         const z = from + ((to - from) * step) / 4;
-        const room = keep(keep(body.slice(Math.min(box.max[2] - 0.05, Math.max(box.min[2] + 0.05, z)))).offset(-CASE_WALL, "Round", 2, fine));
+        const room = keep(keep(caseSolid.slice(Math.min(box.max[2] - 0.05, Math.max(box.min[2] + 0.05, z)))).offset(-CASE_WALL, "Round", 2, fine));
         if (keep(circle(radius).subtract(room)).area() > 0.01) return true;
       }
       return false;
     };
 
-    const lipOuter = keep(section.offset(-lipWall, "Round", 2, fine));
+    // The model's own edge at the cut, measured out from the bores' centre.
+    const edge = Math.min(cx - rect.min[0], rect.max[0] - cx, cy - rect.min[1], rect.max[1] - cy);
+    // The round room a centred bore leaves between two heights with the thinnest wall left.
+    const roundRoom = (from: number, to: number) => {
+      let room = Infinity;
+      for (let step = 0; step <= 2; step += 1) {
+        const z = clamp(from + ((to - from) * step) / 2, box.min[2] + 0.05, box.max[2] - 0.05);
+        const wall = keep(keep(caseSolid.slice(z)).offset(-CASE_WALL, "Round", 2, fine));
+        if (wall.isEmpty()) return 0;
+        const boxed = wall.bounds();
+        room = Math.min(room, cx - boxed.min[0], boxed.max[0] - cx, cy - boxed.min[1], boxed.max[1] - cy);
+      }
+      return Math.max(0, room);
+    };
+    // The case adopts its numbers to the uploaded model, so changing one setting never bores
+    // through the model, thins the lip, or digs past the end of the case. Every change is
+    // reported below.
+    if (!flush) {
+      const lipWallRoom = edge - housingRadius - CASE_WALL;
+      if (lipWall > lipWallRoom) {
+        lipWall = Math.max(0.8, Math.min(lipWall, lipWallRoom));
+        if (lipWallRoom < 0.8) {
+          const thinnest = Math.max(2, edge - 0.8 - CASE_WALL);
+          if (housingRadius > thinnest) {
+            fitted.push(
+              `The housing inside diameter is ${(thinnest * 2).toFixed(1)} mm, not ${(housingRadius * 2).toFixed(1)} mm, because the model is only ${(edge * 2).toFixed(1)} mm across at the cut.`,
+            );
+            housingRadius = thinnest;
+          }
+        }
+        fitted.push(
+          `The wall outside the lip is ${lipWall.toFixed(1)} mm, not ${askedWall.toFixed(1)} mm, so the lip stays ${CASE_WALL} mm thick next to the bore.`,
+        );
+      }
+      if (gap > lipWall - 0.6) {
+        gap = Math.max(0.05, Math.round((lipWall - 0.6) * 100) / 100);
+        fitted.push(
+          `The lip fit gap is ${gap.toFixed(2)} mm, not ${askedGap.toFixed(2)} mm, so the cap keeps a 0.6 mm wall around the lip.`,
+        );
+      }
+    }
+    const housingRoom = roundRoom(floor, cut);
+    if (housingRadius > housingRoom) {
+      fitted.push(
+        `The housing inside diameter is ${(housingRoom * 2).toFixed(1)} mm, not ${(housingRadius * 2).toFixed(1)} mm, so its bore keeps a ${CASE_WALL} mm wall in this model.`,
+      );
+      housingRadius = Math.max(2, housingRoom);
+    }
+    const capRoom = roundRoom(cut, ceiling);
+    if (capRadius > capRoom) {
+      fitted.push(
+        `The cap inside diameter is ${(capRoom * 2).toFixed(1)} mm, not ${(capRadius * 2).toFixed(1)} mm, so its bore keeps a ${CASE_WALL} mm wall in this model.`,
+      );
+      capRadius = Math.max(2, capRoom);
+    }
+    // Mitered corners keep the lip and its pocket square, with no rounded outline at the top.
+    const lipOuter = keep(section.offset(-lipWall, "Miter", 2, fine));
     const lipRing = keep(lipOuter.subtract(circle(housingRadius)));
+    const askedPushHole = clamp(settings.casePushHoleDiameter, 2, 20) / 2;
+    const pushHoleRadius = Math.min(askedPushHole, Math.max(1, housingRadius - CASE_WALL));
+    if (pushHoleRadius < askedPushHole) {
+      fitted.push(
+        `The bottom push hole is ${(pushHoleRadius * 2).toFixed(1)} mm, not ${(askedPushHole * 2).toFixed(1)} mm, so it keeps a ${CASE_WALL} mm wall around the bore.`,
+      );
+    }
+    const pushHoleFits = settings.casePushHole && !breaksOut(pushHoleRadius, box.min[2], floor);
     if (!flush) {
       if (lipOuter.isEmpty() || lipRing.isEmpty()) {
         throw new Error("The model is too thin at the cut for a lip. Make the inside diameter or the wall outside the lip smaller.");
       }
       if (keep(circle(housingRadius + CASE_WALL).subtract(lipOuter)).area() > 0.01) {
         problems.push("The lip is thinner than 0.8 mm next to the housing bore. Make the housing's inside diameter or the wall outside the lip smaller.");
-      }
-      if (lipWall - gap < 0.6) {
-        problems.push("The cap's wall around the lip is under 0.6 mm. Make the wall outside the lip thicker or the fit gap smaller.");
       }
     }
     if (breaksOut(housingRadius, floor, cut)) {
@@ -2791,24 +2887,39 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
     if (breaksOut(capRadius, cut, ceiling)) {
       problems.push("The cap bore breaks through or leaves a wall under 0.8 mm. Make its inside diameter smaller or the model bigger.");
     }
+    if (settings.casePushHole && !pushHoleFits) {
+      problems.push("The bottom push hole would leave less than 0.8 mm of wall, so it was omitted. Reduce its diameter or use a wider model.");
+    }
 
-    const lower = keep(body.trimByPlane([0, 0, -1], -cut));
+    const lower = keep(caseSolid.trimByPlane([0, 0, -1], -cut));
+    const housingCuts = [bore(housingRadius, floor, lipTop + 1)];
+    if (pushHoleFits) {
+      housingCuts.push(
+        keep(
+          Manifold.cylinder(floor - box.min[2] + 1, pushHoleRadius, pushHoleRadius, fine).translate(
+            cx,
+            cy,
+            box.min[2] - 0.5,
+          ),
+        ),
+      );
+    }
     const housing = keep(
       Manifold.difference([
         flush ? lower : keep(Manifold.union([lower, keep(lipRing.extrude(lip).translate(0, 0, cut))])),
-        bore(housingRadius, floor, lipTop + 1),
+        ...housingCuts,
       ]),
     );
     const capCuts = [bore(capRadius, cut - 1, ceiling)];
-    if (!flush) capCuts.push(keep(keep(lipOuter.offset(gap, "Round", 2, fine)).extrude(lip + gap + 1).translate(0, 0, cut - 1)));
-    const upper = keep(body.trimByPlane([0, 0, 1], cut));
+    if (!flush) capCuts.push(keep(keep(lipOuter.offset(gap, "Miter", 2, fine)).extrude(lip + gap + 1).translate(0, 0, cut - 1)));
+    const upper = keep(caseSolid.trimByPlane([0, 0, 1], cut));
     // A keyring loop standing on the cap's top, its hole running front to back.
     let loopRise = 0;
     let capSolid = upper;
     if (settings.caseLoop) {
       const holeRadius = clamp(settings.caseLoopHole, 2, 10) / 2;
       const outer = holeRadius + 2;
-      const top = keep(body.slice(box.max[2] - 0.3));
+      const top = keep(caseSolid.slice(box.max[2] - 0.3));
       const topRect = top.bounds();
       const thick = clamp((topRect.max[1] - topRect.min[1]) * 0.5, 3, 6);
       const middle = holeRadius + 1.2;
@@ -2872,7 +2983,7 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
         .makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0))
         .setPosition(cx + textAcross, cy, middle);
       const prism = keep(keep(letters.extrude(reach)).transform(place.elements as Parameters<Solid["transform"]>[0]));
-      raised = keep(Manifold.difference([keep(prism.intersect(keep(body.translate(0, -thickness, 0)))), body]));
+      raised = keep(Manifold.difference([keep(prism.intersect(keep(caseSolid.translate(0, -thickness, 0)))), caseSolid]));
       if (raised.isEmpty()) {
         problems.push("The text is off the side of the model. Move it with Text position.");
         raised = null;
@@ -2913,7 +3024,7 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
     if (!textParts.length) text.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
 
     const longest = Math.max(ceiling - floor, 0);
-    const flatTop = keep(body.slice(box.max[2] - 0.3)).area() > section.area() * 0.5;
+    const flatTop = keep(caseSolid.slice(box.max[2] - 0.3)).area() > section.area() * 0.5;
     const joint = flush
       ? "The faces meet flush with no lip, so the cap stays on by gripping the bottle's top: make the cap's inside diameter about 0.2 mm bigger than it."
       : `The housing's ${lip} mm lip slides into the cap with a ${gap} mm fit gap: make the gap bigger if it's too tight.`;
@@ -2921,10 +3032,11 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       ? "the cap standing on its cut with the loop up (its inside ceiling prints as a short bridge)"
       : `the cap on its top, so both open upward with no supports inside${flatTop ? "" : " (the cap's rounded top needs supports under it)"}`;
     problems.push(
-      `Housing ${cut} mm + cap ${(height - cut).toFixed(1)} mm = ${height.toFixed(1)} mm tall closed${
+      `Housing ${cut.toFixed(1)} mm + cap ${capHeight.toFixed(1)} mm = ${height.toFixed(1)} mm tall closed${
         loopRise ? `, plus ${loopRise.toFixed(1)} mm of keyring loop` : ""
       }. It holds a bottle up to ${(housingRadius * 2).toFixed(1)} mm wide and ${longest.toFixed(1)} mm long, with the top ${(capRadius * 2).toFixed(1)} mm wide in the cap. ${joint} Print the housing standing on its bottom and ${capPrint}.`,
     );
+    if (fitted.length) problems.unshift(`Auto-fit to the model: ${fitted.join(" ")}`);
     const built = pack(text, base, problems);
     const moved = built.base.boundingBox!.min.x - startX;
     built.textDrag = {

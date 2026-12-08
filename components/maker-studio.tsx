@@ -810,6 +810,7 @@ export function MakerStudio({ slug }: { slug: string }) {
             if (field.key === "linkHeight" && settings.linkStyle === "block") return null;
             if ((field.key === "lipWall" || field.key === "fitGap") && slug === "bottle-case" && settings.lipHeight === 0) return null;
             if (field.key === "caseLoopHole" && !settings.caseLoop) return null;
+            if (field.key === "casePushHoleDiameter" && !settings.casePushHole) return null;
             if (field.key === "holeDiameter" && slug === "clicker-keychain" && settings.loopStyle === "none") return null;
             if (
               (field.key === "linkSize" || field.key === "letterGap") &&

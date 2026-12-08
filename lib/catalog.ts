@@ -167,6 +167,9 @@ export type ProductSettings = {
   // Whether the cap has a keyring loop on top and its hole (mm).
   caseLoop: boolean;
   caseLoopHole: number;
+  // A centered opening through the housing floor for pushing the bottle out.
+  casePushHole: boolean;
+  casePushHoleDiameter: number;
   // How far the side text moves up and across from its spot (mm), and whether the preview
   // shows the case closed instead of laid out for printing.
   caseTextShift: number;
@@ -266,6 +269,8 @@ const shared = {
   fitGap: 0.2,
   caseLoop: true,
   caseLoopHole: 5,
+  casePushHole: true,
+  casePushHoleDiameter: 8,
   caseTextShift: 0,
   caseTextAcross: 0,
   caseAssembled: false,
@@ -506,7 +511,7 @@ export const PRODUCTS: Product[] = [
     button: "#ff5a36",
     settings: {
       ...shared,
-      text: "kimcut",
+      text: "Depth & Dot",
       fontId: "pacifico",
       textColor: "#f9a8d4",
       baseColor: "#ec4899",
@@ -526,6 +531,7 @@ export const PRODUCTS: Product[] = [
       { type: "number", key: "lipWall", label: "Wall outside the lip", min: 0.8, max: 5, step: 0.1 },
       { type: "number", key: "fitGap", label: "Lip fit gap", min: 0.05, max: 0.8, step: 0.05 },
       { type: "number", key: "caseLoopHole", label: "Keyring hole", min: 2, max: 10, step: 0.5 },
+      { type: "number", key: "casePushHoleDiameter", label: "Bottom push hole", min: 2, max: 20, step: 0.5 },
       { type: "text", label: "Text", maxChars: 18, optional: true },
       { type: "font" },
       { type: "number", key: "letterHeight", label: "Letter height", min: 4, max: 40, step: 0.5 },
