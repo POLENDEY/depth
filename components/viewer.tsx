@@ -239,6 +239,7 @@ export function Viewer({
   const [playing, setPlaying] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [wireframe, setWireframe] = useState(false);
 
   async function exportImage() {
     const api = apiRef.current;
@@ -1056,6 +1057,19 @@ export function Viewer({
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
+    api.modelRoot.traverse((object) => {
+      if (object instanceof THREE.Mesh && object.material) {
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of materials) {
+          if ("wireframe" in material) (material as THREE.Material & { wireframe: boolean }).wireframe = wireframe;
+        }
+      }
+    });
+  }, [wireframe, model]);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api) return;
     api.textMat.color.set(textColor);
     api.baseMat.color.set(baseColor);
     const extra = lineMatsRef.current;
@@ -1123,6 +1137,14 @@ export function Viewer({
           className={`${TOOL} bg-white/90 text-zinc-600 hover:bg-white`}
         >
           Dimensions {showDimensions ? "On" : "Off"}
+        </button>
+        <button
+          type="button"
+          aria-pressed={wireframe}
+          onClick={() => setWireframe((current) => !current)}
+          className={`${TOOL} ${wireframe ? "border-blue-600 bg-blue-600 text-white hover:bg-blue-700" : "bg-white/90 text-zinc-600 hover:bg-white"}`}
+        >
+          Wireframe {wireframe ? "On" : "Off"}
         </button>
         <button type="button" onClick={() => apiRef.current?.frame(true)} className={`${TOOL} bg-white/90 text-zinc-600 hover:bg-white`}>
           Reset view

@@ -555,10 +555,10 @@ function assertBottleCase() {
     "preview",
   );
   const note = grown.warnings[0] ?? "";
-  if (!note.includes("The housing is 75.8 mm tall") || !note.includes("The cap is 26.8 mm tall")) {
+  if (!note.includes("The housing is 78.0 mm tall") || !note.includes("The cap is 29.0 mm tall")) {
     throw new Error(`Bottle case did not grow for its inside depths: ${note}`);
   }
-  if (!grown.warnings[1]?.includes("= 102.6 mm tall closed")) {
+  if (!grown.warnings[1]?.includes("= 107.0 mm tall closed")) {
     throw new Error(`Bottle case with those depths is ${grown.warnings[1]}`);
   }
   const printOver = buildProduct(

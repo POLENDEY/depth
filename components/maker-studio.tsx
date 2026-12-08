@@ -56,6 +56,7 @@ export function MakerStudio({ slug }: { slug: string }) {
   const [spotifyNotice, setSpotifyNotice] = useState<{ tone: "ready" | "error"; text: string } | null>(null);
   const fonts = useFontLibrary();
   const spotifyAttempt = useRef(0);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const needsText = product?.fields.some((field) => field.type === "text" && !field.optional) ?? false;
   const needsFont = product?.fields.some((field) => field.type === "font") ?? false;
@@ -106,6 +107,41 @@ export function MakerStudio({ slug }: { slug: string }) {
       window.clearTimeout(timer);
     };
   }, [geometryKey, fonts.load, needsFont, needsText, product, settings]);
+
+  useEffect(() => {
+    if (!product) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch(`/api/settings?slug=${encodeURIComponent(slug)}`);
+        if (!response.ok || cancelled) return;
+        const data = (await response.json()) as { settings?: ProductSettings | null };
+        if (cancelled || !data?.settings) return;
+        setSettings((previous) =>
+          previous ? { ...previous, ...data.settings } : (data.settings as ProductSettings),
+        );
+      } catch {
+        // Ignore load failures; defaults remain usable.
+      } finally {
+        if (!cancelled) setSettingsLoaded(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+      }, [slug, product, setSettings]);
+
+  useEffect(() => {
+    if (!settingsLoaded || !settings) return;
+    const timer = window.setTimeout(() => {
+      void fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug, settings }),
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [settings, slug, settingsLoaded]);
 
   if (!product || !settings) return null;
   const active = product;
@@ -375,6 +411,9 @@ export function MakerStudio({ slug }: { slug: string }) {
           canUndo={history.canUndo}
           canRedo={history.canRedo}
         />
+        <p className="mb-3 text-xs text-zinc-400">
+          Settings save automatically to local SQLite and survive a refresh or restart.
+        </p>
         {product.fields.map((field) => {
           if (field.type === "spotify") {
             return (

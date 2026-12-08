@@ -70,6 +70,7 @@ export function Studio() {
   const [more, setMore] = useState(false);
   const [selectedCharm, setSelectedCharm] = useState(0);
   const [showDimensions, setShowDimensions] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [importingLogo, setImportingLogo] = useState(false);
   const fonts = useFontLibrary();
   const hasContent = Boolean(settings.text.trim() || settings.charms.length);
@@ -144,6 +145,38 @@ export function Studio() {
       window.clearTimeout(timer);
     };
   }, [geometryKey, fonts.load]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch("/api/settings?slug=name-keychain");
+        if (!response.ok || cancelled) return;
+        const data = (await response.json()) as { settings?: Partial<Settings> | null };
+        if (cancelled || !data?.settings) return;
+        setSettings((current) => ({ ...current, ...data.settings }));
+      } catch {
+        // Ignore load failures; defaults remain usable.
+      } finally {
+        if (!cancelled) setSettingsLoaded(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [setSettings]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const timer = window.setTimeout(() => {
+      void fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: "name-keychain", settings }),
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [settings, settingsLoaded]);
 
   async function onDownload() {
     if (!hasContent) return;
@@ -361,6 +394,9 @@ export function Studio() {
           canUndo={history.canUndo}
           canRedo={history.canRedo}
         />
+        <p className="mb-3 text-xs text-zinc-400">
+          Settings save automatically to local SQLite and survive a refresh or restart.
+        </p>
         <Field label="Name" htmlFor="keychain-name">
           <div className="flex items-start gap-1.5">
             <textarea
