@@ -6,7 +6,7 @@ export type Pattern = "vertical" | "square" | "smooth";
 export type Relief = "embossed" | "debossed";
 export type TextFlow = "vertical" | "horizontal";
 export type LinkStyle = "tile" | "block";
-export type LoopStyle = "tab" | "ring" | "heart" | "star" | "corner" | "object" | "none";
+export type LoopStyle = "tab" | "ring" | "heart" | "star" | "corner" | "object" | "none" | "tube";
 export type LoopSide = "left" | "right";
 export type ModelHoleShape = "straight" | "torus";
 export type Pt3 = { x: number; y: number; z: number };
@@ -34,6 +34,7 @@ export const LOOP_STYLES: { value: LoopStyle; label: string }[] = [
   { value: "star", label: "Star" },
   { value: "corner", label: "Corner loop" },
   { value: "object", label: "Through the object" },
+  { value: "tube", label: "Smooth curve" },
   { value: "none", label: "No hole" },
 ];
 
@@ -235,7 +236,7 @@ const shared = {
   linkSize: 6,
   letterGap: 0,
   linkStyle: "tile" as LinkStyle,
-  loopStyle: "tab" as LoopStyle,
+  loopStyle: "tube" as LoopStyle,
   loopSide: "left" as LoopSide,
   loopAngle: null as number | null,
   surface: "plain" as SurfacePattern,
@@ -533,6 +534,7 @@ export const PRODUCTS: Product[] = [
       { type: "number", key: "lipWall", label: "Wall outside the lip", min: 0.8, max: 5, step: 0.1 },
       { type: "number", key: "fitGap", label: "Lip fit gap", min: 0.05, max: 0.8, step: 0.05 },
       { type: "number", key: "caseWall", label: "Wall thickness (side)", min: 2.5, max: 8, step: 0.1 },
+      { type: "surface", label: "Case texture" },
       { type: "number", key: "caseLoopHole", label: "Keyring hole", min: 2, max: 10, step: 0.5 },
       { type: "number", key: "casePushHoleDiameter", label: "Bottom push hole", min: 2, max: 20, step: 0.5 },
       { type: "text", label: "Text", maxChars: 18, optional: true },

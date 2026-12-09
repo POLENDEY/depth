@@ -571,6 +571,24 @@ function assertBottleCase() {
   if (printStill.length) throw new Error(`Bottle case print did not auto-fit: ${printStill[0]}`);
   if (openEdges(printOver.base) || openEdges(printOver.text)) throw new Error("Auto-fitted bottle case print is not watertight");
   console.log(`  bottle case auto-fit: ${over.width.toFixed(1)} x ${over.height.toFixed(1)} x ${over.depth.toFixed(1)} mm`);
+  // The case texture is a raised pattern on the walls: watertight on every pattern, and the
+  // same 0.6 mm deep all around.
+  const plainCase = buildProduct("bottle-case", null, { ...product.settings, text: "", surface: "plain" }, "print");
+  for (const surface of SURFACE_PATTERNS.map((entry) => entry.value).filter((value) => value !== "plain")) {
+    const started = performance.now();
+    const built = buildProduct("bottle-case", null, { ...product.settings, text: "", surface }, "print");
+    const took = performance.now() - started;
+    if (took > 8000) throw new Error(`Bottle case ${surface} texture took ${took.toFixed(0)} ms to build`);
+    const open = openEdges(built.base);
+    if (open) throw new Error(`Bottle case ${surface} texture leaves ${open} open edges`);
+    // The housing and the cap each grow 0.6 mm on both sides, side by side.
+    const stand = built.width - plainCase.width;
+    if (stand < 2.1 || stand > 2.7) throw new Error(`Bottle case ${surface} texture stands ${stand.toFixed(2)} mm wider`);
+    built.text.dispose();
+    built.base.dispose();
+  }
+  plainCase.text.dispose();
+  plainCase.base.dispose();
   for (const built of [over, printOver, grown]) {
     built.text.dispose();
     built.base.dispose();

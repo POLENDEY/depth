@@ -28,7 +28,7 @@ const NOT_SOLID =
   "This model isn't a closed solid (it has gaps or loose surfaces), so it can't be cut into a clicker. Repair it in your 3D app or slicer and upload it again.";
 
 // Triangle soup to a solid, welding corners that match to 0.1 µm.
-function toSolid(positions: Float32Array) {
+function toSolid(positions: Float32Array, message = NOT_SOLID) {
   const { Manifold, Mesh } = manifoldKernel();
   const keys = new Map<string, number>();
   const vertices: number[] = [];
@@ -53,13 +53,18 @@ function toSolid(positions: Float32Array) {
   try {
     solid = new Manifold(mesh);
   } catch {
-    throw new Error(NOT_SOLID);
+    throw new Error(message);
   }
   if (solid.status() !== "NoError" || solid.isEmpty()) {
     solid.delete();
-    throw new Error(NOT_SOLID);
+    throw new Error(message);
   }
   return solid;
+}
+
+// A closed triangle soup (three positions per triangle corner) as a solid.
+export function solidFromPositions(positions: Float32Array) {
+  return toSolid(positions, "That shape did not build as one closed solid. Change the pattern and try again.");
 }
 
 const solids = new Map<string, Solid>();

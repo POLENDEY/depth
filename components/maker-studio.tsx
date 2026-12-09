@@ -538,7 +538,9 @@ export function MakerStudio({ slug }: { slug: string }) {
                 </div>
                 {settings.surface !== "plain" && (
                   <span className="mt-1 block text-xs text-zinc-400">
-                    Raised on the housing sides, engraved around the keycaps so they still slide freely.
+                    {slug === "bottle-case"
+                      ? "Raised 0.6 mm on the case's walls. The bottom, the cut and the top stay flat."
+                      : "Raised on the housing sides, engraved around the keycaps so they still slide freely."}
                   </span>
                 )}
               </div>

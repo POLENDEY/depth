@@ -14,7 +14,7 @@ import {
   type Polygon,
   type Pt,
 } from "./clicker-layout";
-import { drilled, manifoldKernel, modelSolid, solidPositions, type Solid } from "./manifold";
+import { drilled, manifoldKernel, modelSolid, solidFromPositions, solidPositions, type Solid } from "./manifold";
 import {
   autoHole,
   bottomOutline,
@@ -1698,11 +1698,51 @@ function clickerLoop(style: LoopStyle, hole: number, fine: number) {
       const center = -(outer * 0.8 + 1);
       return [solid([star]).translate(center, 0, 0), neck(center + hole + 0.6, 4)];
     }
+    case "tube": {
+      return [tubeLoopShape(hole, fine)];
+    }
     default: {
       const tab = solid([noseBar(hole + 4, hole + 2.5, hole)]);
       return [tab.rotateZ(Math.PI).translate(-(hole + 2), 0, 0)];
     }
   }
+}
+
+// Keyring loop that sweeps out of the housing end to one side. The band has the same width
+// all along a shallow arc, so its outline leaves the end wall with no sharp corner. The
+// hole is a closed curved slot inside the band, so a ring settles in the curve and does not
+// slip out by gravity.
+function tubeLoopShape(hole: number, fine: number) {
+  const wall = 1.9; // material around the slot
+  const half = hole + wall; // half the band width
+  const radius = hole + 5.5; // radius of the band's centre line
+  const sweep = (95 * Math.PI) / 180; // how far the band turns to the side
+  const start = (34 * Math.PI) / 180; // where the slot begins, clear of the end wall
+  const finish = sweep - wall / radius; // keep the same wall at the tip
+  const right = Math.PI / 2;
+  const tip = (angle: number) => ({
+    x: -radius * Math.sin(angle),
+    y: -radius + radius * Math.cos(angle),
+  });
+
+  const band = new THREE.Shape();
+  band.absarc(0, -radius, radius + half, right, right + sweep, false);
+  band.absarc(tip(sweep).x, tip(sweep).y, half, right + sweep, right + sweep + Math.PI, false);
+  band.absarc(0, -radius, radius - half, right + sweep, right, true);
+  // Runs 2 mm into the end wall, where the outline is tangent to the wall.
+  band.lineTo(2, -half);
+  band.lineTo(2, half);
+  band.closePath();
+
+  const slot = new THREE.Path();
+  slot.absarc(0, -radius, radius + hole, right + start, right + finish, false);
+  slot.absarc(tip(finish).x, tip(finish).y, hole, right + finish, right + finish + Math.PI, false);
+  slot.absarc(0, -radius, radius - hole, right + finish, right + start, true);
+  slot.absarc(tip(start).x, tip(start).y, hole, right + start + Math.PI, right + start + Math.PI * 2, false);
+  slot.closePath();
+  band.holes.push(slot);
+
+  return extrudeShapes([band], 5, fine);
 }
 
 // Logos raise their own marks (outlines or line art); emojis use the bead style.
@@ -2781,15 +2821,84 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       [side / 2, side / 2],
       [-side / 2, side / 2],
     ] as [number, number][];
-    const caseSolid = keep(
-      keep(new CrossSection([outline], "EvenOdd"))
-        .extrude(modelBox.max[2] - modelBox.min[2])
-        .translate(
-          (modelBox.min[0] + modelBox.max[0]) / 2,
-          (modelBox.min[1] + modelBox.max[1]) / 2,
-          modelBox.min[2],
-        ),
-    );
+    const centreX = (modelBox.min[0] + modelBox.max[0]) / 2;
+    const centreY = (modelBox.min[1] + modelBox.max[1]) / 2;
+    // The letters are laid out before the case is built, so the pattern can leave them a flat
+    // window: the texture never runs under or into the text.
+    const textShift = clamp(settings.caseTextShift, -120, 120);
+    const textAcross = clamp(settings.caseTextAcross, -60, 60);
+    const textOnHousing = cut >= height - cut;
+    const textMiddle = (textOnHousing ? cut / 2 : (cut + height) / 2) + textShift;
+    const textLayout =
+      font && settings.text.trim()
+        ? layoutText(font, settings.text, clamp(settings.letterHeight, 4, 40), quality, { maxChars: 18 })
+        : null;
+    const textFits = textLayout?.glyphs.length
+      ? {
+          minX: Math.min(...textLayout.glyphs.map((glyph) => glyph.minX)),
+          maxX: Math.max(...textLayout.glyphs.map((glyph) => glyph.maxX)),
+          minY: Math.min(...textLayout.glyphs.map((glyph) => glyph.minY)),
+          maxY: Math.max(...textLayout.glyphs.map((glyph) => glyph.maxY)),
+        }
+      : null;
+    const textFit = textFits
+      ? Math.min(
+          1,
+          ((textOnHousing ? cut : height - cut) - 6) / (textFits.maxX - textFits.minX),
+          (side - 4) / (textFits.maxY - textFits.minY),
+        )
+      : 1;
+    const textWindow = textFits
+      ? {
+          x: centreX + textAcross,
+          halfX: ((textFits.maxY - textFits.minY) * textFit) / 2 + 1.5,
+          z: textMiddle,
+          halfZ: ((textFits.maxX - textFits.minX) * textFit) / 2 + 1.5,
+        }
+      : null;
+    const texture = settings.surface;
+    let caseSolid: Solid;
+    if (texture === "plain") {
+      caseSolid = keep(
+        keep(new CrossSection([outline], "EvenOdd"))
+          .extrude(modelBox.max[2] - modelBox.min[2])
+          .translate(centreX, centreY, modelBox.min[2]),
+      );
+    } else {
+      // The texture is a raised pattern on the case's four walls. The square outline is
+      // sampled around and pushed out at each height, so the wall follows the pattern with
+      // no step at the corners. The bottom, the cut and the top stay flat for printing.
+      const low = modelBox.min[2];
+      const high = modelBox.max[2];
+      const spacing = preview ? 0.9 : 0.5;
+      const relief = 0.6;
+      // A case is bigger than a clicker, so its pattern is bigger too: it reads clearly and
+      // stays smooth with the points a preview can afford.
+      const grain = 1.5;
+      const to = settings.surfaceOn === "housing" ? cut : high;
+      const from = settings.surfaceOn === "caps" ? cut : low;
+      // Keep the pattern off the front face around the letters: 0 inside the window, 1 outside.
+      const outsideText = (s: number, z: number) => {
+        if (!textWindow || s < 0 || s > side) return 1;
+        const across = Math.abs(centreX - side / 2 + s - textWindow.x) - textWindow.halfX;
+        const along = Math.abs(z - textWindow.z) - textWindow.halfZ;
+        return smoothstep(0, 1.2, Math.max(across, along));
+      };
+      const grow = (s: number, z: number, around: number) =>
+        relief *
+        patternHeight(texture, s / grain, (z - low) / grain, around / grain) *
+        outsideText(s, z) *
+        smoothstep(from + 0.4, from + 2.4, z) *
+        (1 - smoothstep(to - 2.4, to - 0.4, z));
+      const samples = sampleOutline(
+        outline.map(([x, y]) => ({ x, y })),
+        spacing,
+      );
+      const rings = levels(low, high, spacing).map((z) => ringAt(samples, z, grow, centreX, centreY));
+      const shell = fuse([capFace(rings[0], -1), loft(rings, false), capFace(rings[rings.length - 1], 1)]);
+      caseSolid = keep(solidFromPositions(shell.getAttribute("position").array as Float32Array));
+      shell.dispose();
+    }
     // Everything below measures the case itself, so text and cuts sit on its own faces.
     const box = caseSolid.boundingBox();
     const section = keep(caseSolid.slice(cut));
@@ -2827,30 +2936,6 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
     // The case adopts its numbers to the uploaded model, so changing one setting never bores
     // through the model, thins the lip, or digs past the end of the case. Every change is
     // reported below.
-    if (!flush) {
-      const lipWallRoom = edge - housingRadius - SIDE_WALL;
-      if (lipWall > lipWallRoom) {
-        lipWall = Math.max(0.8, Math.min(lipWall, lipWallRoom));
-        if (lipWallRoom < 0.8) {
-          const thinnest = Math.max(1, edge - 0.8 - SIDE_WALL);
-          if (housingRadius > thinnest) {
-            fitted.push(
-              `The housing inside diameter is ${(thinnest * 2).toFixed(1)} mm, not ${(housingRadius * 2).toFixed(1)} mm, because the model is only ${(edge * 2).toFixed(1)} mm across at the cut.`,
-            );
-            housingRadius = thinnest;
-          }
-        }
-        fitted.push(
-          `The wall outside the lip is ${lipWall.toFixed(1)} mm, not ${askedWall.toFixed(1)} mm, so the lip stays ${SIDE_WALL} mm thick next to the bore.`,
-        );
-      }
-      if (gap > lipWall - 0.6) {
-        gap = Math.max(0.05, Math.round((lipWall - 0.6) * 100) / 100);
-        fitted.push(
-          `The lip fit gap is ${gap.toFixed(2)} mm, not ${askedGap.toFixed(2)} mm, so the cap keeps a 0.6 mm wall around the lip.`,
-        );
-      }
-    }
     const housingRoom = roundRoom(floor, cut);
     if (housingRadius > housingRoom) {
       fitted.push(
@@ -2864,6 +2949,23 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
         `The cap inside diameter is ${(capRoom * 2).toFixed(1)} mm, not ${(capRadius * 2).toFixed(1)} mm, so its bore keeps a ${SIDE_WALL} mm wall in this model.`,
       );
       capRadius = Math.max(0.5, capRoom);
+    }
+    // The lip fits after the bores: its wall leaves at least 0.8 mm beside the housing bore,
+    // whatever the model leaves across the cut, so a thin lip is never built or warned about.
+    if (!flush) {
+      const lipWallRoom = edge - housingRadius - 0.8;
+      if (lipWall > lipWallRoom) {
+        lipWall = Math.max(0.8, lipWallRoom);
+        fitted.push(
+          `The wall outside the lip is ${lipWall.toFixed(1)} mm, not ${askedWall.toFixed(1)} mm, so the lip keeps 0.8 mm beside the housing bore.`,
+        );
+      }
+      if (gap > lipWall - 0.6) {
+        gap = Math.max(0.05, Math.round((lipWall - 0.6) * 100) / 100);
+        fitted.push(
+          `The lip fit gap is ${gap.toFixed(2)} mm, not ${askedGap.toFixed(2)} mm, so the cap keeps a 0.6 mm wall around the lip.`,
+        );
+      }
     }
     // Mitered corners keep the lip and its pocket square, with no rounded outline at the top.
     const lipOuter = keep(section.offset(-lipWall, "Miter", 2, fine));
@@ -2880,7 +2982,7 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       if (lipOuter.isEmpty() || lipRing.isEmpty()) {
         throw new Error("The model is too thin at the cut for a lip. Make the inside diameter or the wall outside the lip smaller.");
       }
-      if (keep(circle(housingRadius + SIDE_WALL).subtract(lipOuter)).area() > 0.01) {
+      if (keep(circle(housingRadius + 0.8).subtract(lipOuter)).area() > 0.01) {
         problems.push("The lip is thinner than 0.8 mm next to the housing bore. Make the housing's inside diameter or the wall outside the lip smaller.");
       }
     }
@@ -2916,56 +3018,85 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
     const capCuts = [bore(capRadius, cut - 1, ceiling)];
     if (!flush) capCuts.push(keep(keep(lipOuter.offset(gap, "Miter", 2, fine)).extrude(lip + gap + 1).translate(0, 0, cut - 1)));
     const upper = keep(caseSolid.trimByPlane([0, 0, 1], cut));
-    // A keyring loop standing on the cap's top, its hole running front to back.
+    // A keyring loop standing on the cap's top, its hole running front to back. Its outside
+    // leaves the cap in a smooth curve on both sides, so a keyring slides down it to the cap
+    // and the pull spreads over a wide base instead of a sharp corner that can snap off.
     let loopRise = 0;
+    let loopHole: { x: number; y: number; z: number; radius: number } | null = null;
     let capSolid = upper;
     if (settings.caseLoop) {
       const holeRadius = clamp(settings.caseLoopHole, 2, 10) / 2;
-      const outer = holeRadius + 2;
+      const head = holeRadius + 2; // 2 mm of material around the hole
       const top = keep(caseSolid.slice(box.max[2] - 0.3));
       const topRect = top.bounds();
       const thick = clamp((topRect.max[1] - topRect.min[1]) * 0.5, 3, 6);
-      const middle = holeRadius + 1.2;
-      const profile = keep(
-        keep(
-          CrossSection.union([
-            keep(CrossSection.circle(outer, fine).translate([0, middle])),
-            keep(CrossSection.square([outer * 2, middle + 3], false).translate([-outer, -3])),
-          ]),
-        ).subtract(keep(CrossSection.circle(holeRadius, fine).translate([0, middle]))),
-      );
+      const seat = holeRadius + 1.2; // the hole's centre above the cap's top
+      // The base spreads out 2 mm past the head, but stays inside the cap's top.
+      const room = Math.min(topRect.max[0] - topRect.min[0], topRect.max[1] - topRect.min[1]) / 2 - 0.6;
+      const base = Math.max(head, Math.min(head + 2, room));
+      // One smooth curve on each side. It leaves the cap's top straight up, then bends in to
+      // the head's circle at the point where their slopes match, so both sides are the same
+      // width and shape, with no bump and no sharp corner.
+      const tilt = (55 * Math.PI) / 180; // from the head's top to where a side meets it
+      const joinX = head * Math.sin(tilt);
+      const joinY = seat + head * Math.cos(tilt);
+      const steps = 24;
+      const side = (sign: 1 | -1) => {
+        const p0 = { x: sign * base, y: 0 };
+        const p1 = { x: sign * base, y: seat * 0.6 };
+        const p3 = { x: sign * joinX, y: joinY };
+        const p2 = { x: sign * (joinX + Math.cos(tilt) * head * 0.6), y: joinY - Math.sin(tilt) * head * 0.6 };
+        return Array.from({ length: steps + 1 }, (_, step) => {
+          const t = step / steps;
+          const u = 1 - t;
+          return [
+            u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+            u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+          ] as [number, number];
+        });
+      };
+      const shape: [number, number][] = [[-base, -3], ...side(-1)];
+      const headStart = Math.PI / 2 + tilt;
+      for (let step = 1; step <= steps * 2; step += 1) {
+        const angle = headStart - (2 * tilt * step) / (steps * 2);
+        shape.push([Math.cos(angle) * head, seat + Math.sin(angle) * head]);
+      }
+      shape.push(...side(1).reverse().slice(1), [base, -3]);
+      const loopX = (topRect.min[0] + topRect.max[0]) / 2;
+      const loopY = (topRect.min[1] + topRect.max[1]) / 2 + thick / 2;
+      // The hole is cut with a second solid, so the outline never meets itself.
       const loop = keep(
-        keep(profile.extrude(thick).rotate([90, 0, 0])).translate(
-          (topRect.min[0] + topRect.max[0]) / 2,
-          (topRect.min[1] + topRect.max[1]) / 2 + thick / 2,
-          box.max[2],
-        ),
+        Manifold.difference([
+          keep(
+            keep(new CrossSection([shape], "EvenOdd"))
+              .extrude(thick)
+              .rotate([90, 0, 0])
+              .translate(loopX, loopY, box.max[2]),
+          ),
+          keep(
+            keep(CrossSection.circle(holeRadius, fine).translate([0, seat]))
+              .extrude(thick + 4)
+              .rotate([90, 0, 0])
+              .translate(loopX, loopY, box.max[2]),
+          ),
+        ]),
       );
       capSolid = keep(Manifold.union([upper, loop]));
-      loopRise = middle + outer;
+      loopRise = seat + head;
+      loopHole = { x: loopX, y: loopY, z: box.max[2] + seat, radius: holeRadius };
     }
     const cap = keep(Manifold.difference([capSolid, ...capCuts]));
     if (housing.isEmpty() || cap.isEmpty()) throw new Error("Could not cut that model. Try another cut height.");
 
     // Raised text on the front, reading up the longer part: the letters' tops face -x.
-    const textShift = clamp(settings.caseTextShift, -120, 120);
-    const textAcross = clamp(settings.caseTextAcross, -60, 60);
     let raised: Solid | null = null;
-    if (font && settings.text.trim()) {
-      const layout = layoutText(font, settings.text, clamp(settings.letterHeight, 4, 40), quality, { maxChars: 18 });
-      problems.push(...layout.warnings);
-      const glyphs = layout.glyphs;
-      const minX = Math.min(...glyphs.map((glyph) => glyph.minX));
-      const maxX = Math.max(...glyphs.map((glyph) => glyph.maxX));
-      const minY = Math.min(...glyphs.map((glyph) => glyph.minY));
-      const maxY = Math.max(...glyphs.map((glyph) => glyph.maxY));
-      const onHousing = cut >= height - cut;
-      const span = (onHousing ? cut : height - cut) - 6;
-      const across = box.max[0] - box.min[0] - 4;
-      const fit = Math.min(1, span / (maxX - minX), across / (maxY - minY));
+    if (textLayout && textFits) {
+      const { minX, maxX, minY, maxY } = textFits;
+      problems.push(...textLayout.warnings);
+      const fit = textFit;
       if (fit < 1) problems.push("The text was shrunk to fit the side. Make the letters smaller or the case bigger.");
       const divisions = preview ? 12 : 24;
-      const outlines = layout.shapes.map((shape) =>
+      const outlines = textLayout.shapes.map((shape) =>
         keep(
           new CrossSection(
             [shape.getPoints(divisions), ...shape.holes.map((hole) => hole.getPoints(divisions))].map((ring) =>
@@ -2979,7 +3110,7 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
         keep(CrossSection.union(outlines)).translate([-(minX + maxX) / 2, -(minY + maxY) / 2]).scale(fit),
       );
       const thickness = clamp(settings.textThickness, 0.4, 3);
-      const middle = (onHousing ? cut / 2 : (cut + height) / 2) + textShift;
+      const middle = textMiddle;
       // From the middle of the model out past its front by the text's thickness.
       const reach = cy - (box.min[1] - thickness - 1);
       const place = new THREE.Matrix4()
@@ -3040,7 +3171,25 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       }. It holds a bottle up to ${(housingRadius * 2).toFixed(1)} mm wide and ${longest.toFixed(1)} mm long, with the top ${(capRadius * 2).toFixed(1)} mm wide in the cap. ${joint} Print the housing standing on its bottom and ${capPrint}.`,
     );
     if (fitted.length) problems.unshift(`Auto-fit to the model: ${fitted.join(" ")}`);
-    const built = pack(text, base, problems);
+    // The openings to measure when Dimensions is on, placed where they show: the cap's holes
+    // move with the cap.
+    const shown = (point: THREE.Vector3, onCap: boolean) =>
+      (onCap ? point.applyMatrix4(capPose) : point).toArray() as [number, number, number];
+    const holes: NonNullable<KeychainModel["holes"]> = [
+      { diameter: housingRadius * 2, at: shown(new THREE.Vector3(cx, cy, cut + 0.4), false), axis: "z" },
+      { diameter: capRadius * 2, at: shown(new THREE.Vector3(cx, cy, cut), true), axis: "z" },
+    ];
+    if (pushHoleFits) {
+      holes.push({ diameter: pushHoleRadius * 2, at: shown(new THREE.Vector3(cx, cy, box.min[2] - 0.4), false), axis: "z" });
+    }
+    if (loopHole) {
+      holes.push({
+        diameter: loopHole.radius * 2,
+        at: shown(new THREE.Vector3(loopHole.x, loopHole.y, loopHole.z), true),
+        axis: "y",
+      });
+    }
+    const built = pack(text, base, problems, undefined, holes);
     const moved = built.base.boundingBox!.min.x - startX;
     built.textDrag = {
       shift: textShift,
@@ -3076,6 +3225,7 @@ function pack(
   base: THREE.BufferGeometry,
   warnings: string[],
   anchor?: { anchorX: number; anchorY: number; charmBounds: KeychainModel["charmBounds"] },
+  holes?: KeychainModel["holes"],
 ): KeychainModel {
   text.computeBoundingBox();
   base.computeBoundingBox();
@@ -3087,6 +3237,10 @@ function pack(
   const centerY = anchor?.anchorY ?? (box.min.y + box.max.y) / 2;
   text.translate(-centerX, -centerY, -box.min.z);
   base.translate(-centerX, -centerY, -box.min.z);
+  const measured = holes?.map((hole) => ({
+    ...hole,
+    at: [hole.at[0] - centerX, hole.at[1] - centerY, hole.at[2] - box.min.z] as [number, number, number],
+  }));
   const size = box.getSize(new THREE.Vector3());
   const charmBounds = (anchor?.charmBounds ?? []).map((box) => ({
     minX: box.minX - centerX,
@@ -3103,6 +3257,7 @@ function pack(
     warnings,
     charmBounds,
     hole: null,
+    holes: measured,
   };
 }
 

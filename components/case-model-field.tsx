@@ -81,7 +81,9 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
         />
       </label>
       <span className="block text-xs text-zinc-400">
-        A loop on top of the cap for a keyring. The cap then prints standing on its cut with the loop up.
+        A loop on top of the cap for a keyring, its sides curved down into the cap so the keyring
+        slides to the cap and the loop holds it. The cap then prints standing on its cut with the
+        loop up.
       </span>
       <label className="mt-3 flex items-center justify-between gap-2">
         <span>Bottom push hole</span>

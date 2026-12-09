@@ -48,6 +48,9 @@ export type KeychainModel = {
   cutEditor?: ModelCutEditor;
   loop?: ModelLoop;
   textDrag?: TextDrag;
+  // Openings to measure in the preview, as shown (mm): a circle of `diameter` at `at`, in the
+  // plane across `axis`.
+  holes?: { diameter: number; at: [number, number, number]; axis: "x" | "y" | "z" }[];
 };
 
 // Text on a case's front that can be dragged: how far it's moved along the length (`shift`)

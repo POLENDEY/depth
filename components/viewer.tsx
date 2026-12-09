@@ -1268,9 +1268,37 @@ function addDimensions(group: THREE.Group, model: KeychainModel) {
     line.renderOrder = 10;
     group.add(line, dimensionLabel(annotation.label, annotation.labelAt, model));
   }
+
+  // A circle on each opening, with its diameter, so the holes are measured too.
+  const reach = Math.max(6, Math.max(model.width, model.height) * 0.12);
+  for (const hole of model.holes ?? []) {
+    const radius = hole.diameter / 2;
+    const centre = new THREE.Vector3(...hole.at);
+    const points: THREE.Vector3[] = [];
+    for (let step = 0; step <= 48; step += 1) {
+      const angle = (step / 48) * Math.PI * 2;
+      const across = Math.cos(angle) * radius;
+      const up = Math.sin(angle) * radius;
+      points.push(
+        hole.axis === "z"
+          ? new THREE.Vector3(centre.x + across, centre.y + up, centre.z)
+          : hole.axis === "y"
+            ? new THREE.Vector3(centre.x + across, centre.y, centre.z + up)
+            : new THREE.Vector3(centre.x, centre.y + across, centre.z + up),
+      );
+    }
+    // The ring and its label hide behind the case, so an opening on the far side or the
+    // bottom shows only when you turn the model to it.
+    const ring = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial({ color: "#2563eb" }),
+    );
+    const labelAt = points[0].clone().sub(centre).normalize().multiplyScalar(radius + reach).add(centre);
+    group.add(ring, dimensionLabel(`Ø ${hole.diameter.toFixed(1)} mm`, labelAt, model, false));
+  }
 }
 
-function dimensionLabel(label: string, position: THREE.Vector3, model: KeychainModel) {
+function dimensionLabel(label: string, position: THREE.Vector3, model: KeychainModel, onTop = true) {
   const canvas = document.createElement("canvas");
   canvas.width = 320;
   canvas.height = 96;
@@ -1291,11 +1319,11 @@ function dimensionLabel(label: string, position: THREE.Vector3, model: KeychainM
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }),
+    new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: !onTop }),
   );
   const height = Math.max(3.4, Math.max(model.width, model.height) * 0.075);
   sprite.scale.set(height * (canvas.width / canvas.height), height, 1);
   sprite.position.copy(position);
-  sprite.renderOrder = 11;
+  sprite.renderOrder = onTop ? 11 : 0;
   return sprite;
 }
