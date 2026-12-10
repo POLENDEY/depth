@@ -15,8 +15,23 @@ export type CapFace = "cut" | "top";
 
 export type SurfacePattern = "plain" | "ribs" | "stripes" | "waves" | "diamond" | "dots";
 export type SurfaceOn = "both" | "housing" | "caps";
+// Bottle case: full cut/bore settings, or decorate a ready-made shell (text/pattern/color only).
+export type CaseEditMode = "full" | "decorate";
 
 export type PartCaps = "whole" | "parts";
+
+export const CASE_EDIT_MODES: { value: CaseEditMode; label: string; hint: string }[] = [
+  {
+    value: "full",
+    label: "Customize everything",
+    hint: "Set housing, cap, bore, lip, walls, loop, and push hole yourself.",
+  },
+  {
+    value: "decorate",
+    label: "Text, pattern & color only",
+    hint: "Keep the model's cut and fittings fixed. Change name, texture, and colors.",
+  },
+];
 
 export const SURFACE_PATTERNS: { value: SurfacePattern; label: string }[] = [
   { value: "plain", label: "Plain" },
@@ -130,6 +145,8 @@ export type ProductSettings = {
   // An uploaded 3D model (empty for the sample) and its keyring hole, in model units
   // across and up; null places the hole automatically.
   modelId: string;
+  // Optional second upload for the bottle-case cap. Empty reuses the housing model for both.
+  caseCapModelId: string;
   modelHole: Pt | null;
   // A straight bore through the object, or a curved tunnel that dips under its surface.
   modelHoleShape: ModelHoleShape;
@@ -177,6 +194,8 @@ export type ProductSettings = {
   caseTextShift: number;
   caseTextAcross: number;
   caseAssembled: boolean;
+  // How much of the bottle case is editable after import.
+  caseEditMode: CaseEditMode;
   charms: CharmPlacement[];
   charmBase: number;
   tagSize: number;
@@ -187,6 +206,22 @@ export type ProductSettings = {
 export type NumberKey = {
   [Key in keyof ProductSettings]: ProductSettings[Key] extends number ? Key : never;
 }[keyof ProductSettings];
+
+// Bottle-case geometry controls hidden when decorating a ready-made model.
+export const CASE_GEOMETRY_KEYS = new Set<NumberKey>([
+  "caseHousingHeight",
+  "caseCapHeight",
+  "housingBore",
+  "housingDepth",
+  "capBore",
+  "capDepth",
+  "lipHeight",
+  "lipWall",
+  "fitGap",
+  "caseWall",
+  "caseLoopHole",
+  "casePushHoleDiameter",
+]);
 
 export type Field =
   | { type: "text"; label: string; maxChars?: number; optional?: boolean }
@@ -249,6 +284,7 @@ const shared = {
   housingParts: [] as number[][],
   partCaps: "whole" as PartCaps,
   modelId: "",
+  caseCapModelId: "",
   modelHole: null as Pt | null,
   modelHoleShape: "torus" as ModelHoleShape,
   modelHoleTilt: 0,
@@ -277,6 +313,7 @@ const shared = {
   caseTextShift: 0,
   caseTextAcross: 0,
   caseAssembled: false,
+  caseEditMode: "full" as CaseEditMode,
   charms: [] as CharmPlacement[],
   charmBase: 1.2,
   tagSize: 48,
@@ -510,7 +547,7 @@ export const PRODUCTS: Product[] = [
     slug: "bottle-case",
     title: "Bottle Case",
     summary:
-      "Upload a 3D model and it's cut at your height into a hollow housing and cap that slide together, with room inside for a bottle and raised text on the front.",
+      "Upload a 3D model for a hollow housing and cap that slide together. Customize the full cut and fittings, or decorate a ready-made shell with text, texture, and color only.",
     button: "#ff5a36",
     settings: {
       ...shared,

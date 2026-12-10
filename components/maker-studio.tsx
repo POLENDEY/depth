@@ -11,7 +11,15 @@ import { CaseModelField } from "@/components/case-model-field";
 import { ModelField } from "@/components/model-field";
 import { ensureManifold } from "@/lib/manifold";
 import { partsMode } from "@/lib/clicker-layout";
-import { LOOP_STYLES, productBySlug, SURFACE_PATTERNS, TAG_GROUPS, type ProductSettings, type TagShape } from "@/lib/catalog";
+import {
+  CASE_GEOMETRY_KEYS,
+  LOOP_STYLES,
+  productBySlug,
+  SURFACE_PATTERNS,
+  TAG_GROUPS,
+  type ProductSettings,
+  type TagShape,
+} from "@/lib/catalog";
 import { downloadBlob, EXPORT_FORMATS, exportKeychain, slugify, type ExportFormat } from "@/lib/export";
 import { useFontLibrary } from "@/lib/font-library";
 import { disposeModel, LIMITS, MAX_CHARMS, withCharm, type KeychainModel } from "@/lib/geometry";
@@ -24,6 +32,7 @@ import {
   type LogoEdges,
   type LogoTrace,
 } from "@/lib/logo";
+import { importedModel } from "@/lib/model-import";
 import { buildProduct } from "@/lib/models";
 import { encodeSpotifyBars, fetchSpotifyBars } from "@/lib/spotify-code";
 import { formatSize, fromDisplay, toDisplay, type Unit } from "@/lib/units";
@@ -117,9 +126,25 @@ export function MakerStudio({ slug }: { slug: string }) {
         if (!response.ok || cancelled) return;
         const data = (await response.json()) as { settings?: ProductSettings | null };
         if (cancelled || !data?.settings) return;
-        setSettings((previous) =>
-          previous ? { ...previous, ...data.settings } : (data.settings as ProductSettings),
-        );
+        setSettings((previous) => {
+          const loaded = data.settings as ProductSettings;
+          const base = previous ?? product.settings;
+          const merged = {
+            ...base,
+            ...loaded,
+            caseEditMode: loaded.caseEditMode ?? base.caseEditMode ?? "full",
+            caseCapModelId: loaded.caseCapModelId ?? base.caseCapModelId ?? "",
+          };
+          // Mesh uploads are in-memory only — drop IDs that no longer resolve.
+          if (merged.modelId && !importedModel(merged.modelId)) {
+            merged.modelId = "";
+            merged.caseEditMode = "full";
+          }
+          if (merged.caseCapModelId && !importedModel(merged.caseCapModelId)) {
+            merged.caseCapModelId = "";
+          }
+          return merged;
+        });
       } catch {
         // Ignore load failures; defaults remain usable.
       } finally {
@@ -258,7 +283,11 @@ export function MakerStudio({ slug }: { slug: string }) {
   }
 
   const visible = !needsText || settings.text.trim() || settings.charms.length ? model : null;
-  const sizeLabel = visible ? formatSize(visible.width, visible.height, visible.depth, unit) : "— × — × —";
+  const sizeLabel = visible
+    ? formatSize(visible.width, visible.height, visible.depth, unit)
+    : unit === "mm"
+      ? "L — × W — × T — mm"
+      : "L — × W — × T — in";
   const sizeOther = visible ? formatSize(visible.width, visible.height, visible.depth, unit === "mm" ? "in" : "mm") : null;
 
   return (
@@ -530,16 +559,16 @@ export function MakerStudio({ slug }: { slug: string }) {
                       onChange={(event) => patch({ surfaceOn: event.target.value as ProductSettings["surfaceOn"] })}
                       className="h-10 w-36 rounded-lg border border-[#e6e7ec] bg-[#fafafa] px-2 text-sm"
                     >
-                      <option value="both">Housing &amp; caps</option>
+                      <option value="both">{slug === "bottle-case" ? "Housing & cap" : "Housing & caps"}</option>
                       <option value="housing">Housing only</option>
-                      <option value="caps">Caps only</option>
+                      <option value="caps">{slug === "bottle-case" ? "Cap only" : "Caps only"}</option>
                     </select>
                   )}
                 </div>
                 {settings.surface !== "plain" && (
                   <span className="mt-1 block text-xs text-zinc-400">
                     {slug === "bottle-case"
-                      ? "Raised 0.6 mm on the case's walls. The bottom, the cut and the top stay flat."
+                      ? "Raised 0.6 mm on the case walls as one continuous pattern, so housing and cap line up when closed. The bottom, the cut and the top stay flat."
                       : "Raised on the housing sides, engraved around the keycaps so they still slide freely."}
                   </span>
                 )}
@@ -849,6 +878,9 @@ export function MakerStudio({ slug }: { slug: string }) {
           }
           if (field.type === "number") {
             if (field.key === "linkHeight" && settings.linkStyle === "block") return null;
+            if (slug === "bottle-case" && settings.caseEditMode === "decorate" && CASE_GEOMETRY_KEYS.has(field.key)) {
+              return null;
+            }
             if ((field.key === "lipWall" || field.key === "fitGap") && slug === "bottle-case" && settings.lipHeight === 0) return null;
             if (field.key === "caseLoopHole" && !settings.caseLoop) return null;
             if (field.key === "casePushHoleDiameter" && !settings.casePushHole) return null;

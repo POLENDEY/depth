@@ -18,7 +18,19 @@ import {
   type LogoEdges,
   type LogoTrace,
 } from "@/lib/logo";
-import { buildKeychain, LIMITS, MAX_CHARMS, withCharm, type HoleSide, type KeychainModel, type KeychainParams } from "@/lib/geometry";
+import {
+  BASE_PATTERNS,
+  buildKeychain,
+  HOLE_STYLES,
+  LIMITS,
+  MAX_CHARMS,
+  withCharm,
+  type BasePattern,
+  type HoleSide,
+  type HoleStyle,
+  type KeychainModel,
+  type KeychainParams,
+} from "@/lib/geometry";
 import { formatSize, fromDisplay, toDisplay, type Unit } from "@/lib/units";
 import { UndoRedoControls } from "@/components/undo-redo-controls";
 import { useUndoRedo } from "@/components/use-undo-redo";
@@ -40,8 +52,10 @@ const INITIAL: Settings = {
   holeEnabled: true,
   holeDiameter: 5,
   holeSide: "left",
+  holeStyle: "round",
   holeOffsetX: 0,
   holeOffsetY: 0,
+  surface: "plain",
   baseThickness: 2.4,
   textThickness: 1.6,
   charms: [],
@@ -87,8 +101,10 @@ export function Studio() {
         holeEnabled: settings.holeEnabled,
         holeDiameter: settings.holeDiameter,
         holeSide: settings.holeSide,
+        holeStyle: settings.holeStyle,
         holeOffsetX: settings.holeOffsetX,
         holeOffsetY: settings.holeOffsetY,
+        surface: settings.surface,
         baseThickness: settings.baseThickness,
         textThickness: settings.textThickness,
         charms: settings.charms,
@@ -154,7 +170,12 @@ export function Studio() {
         if (!response.ok || cancelled) return;
         const data = (await response.json()) as { settings?: Partial<Settings> | null };
         if (cancelled || !data?.settings) return;
-        setSettings((current) => ({ ...current, ...data.settings }));
+        setSettings((current) => ({
+          ...current,
+          ...data.settings,
+          holeStyle: data.settings?.holeStyle ?? current.holeStyle ?? "round",
+          surface: data.settings?.surface ?? current.surface ?? "plain",
+        }));
       } catch {
         // Ignore load failures; defaults remain usable.
       } finally {
@@ -285,10 +306,12 @@ export function Studio() {
   const visibleModel = hasContent ? model : null;
   const unitStep = unit === "mm" ? 0.1 : 0.01;
   const sizeLabel = visibleModel
-    ? formatSize(visibleModel.width, visibleModel.height, visibleModel.depth, "mm")
-    : "— × — × — mm";
+    ? formatSize(visibleModel.width, visibleModel.height, visibleModel.depth, unit)
+    : unit === "mm"
+      ? "L — × W — × T — mm"
+      : "L — × W — × T — in";
   const sizeInches = visibleModel
-    ? formatSize(visibleModel.width, visibleModel.height, visibleModel.depth, "in")
+    ? formatSize(visibleModel.width, visibleModel.height, visibleModel.depth, unit === "mm" ? "in" : "mm")
     : null;
 
   return (
@@ -724,6 +747,30 @@ export function Studio() {
           </p>
         </Disclosure>
 
+        <Disclosure
+          title="Base pattern"
+          value={BASE_PATTERNS.find((entry) => entry.value === (settings.surface ?? "plain"))?.label ?? "Plain"}
+        >
+          <label className="block text-sm text-zinc-600" htmlFor="base-pattern">
+            Texture
+            <select
+              id="base-pattern"
+              value={settings.surface ?? "plain"}
+              onChange={(event) => patch({ surface: event.target.value as BasePattern })}
+              className="mt-1 h-9 w-full rounded-lg border border-[#e6e7ec] bg-white px-2 text-sm text-zinc-700"
+            >
+              {BASE_PATTERNS.map((entry) => (
+                <option key={entry.value} value={entry.value}>
+                  {entry.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="mt-1 text-xs leading-5 text-zinc-500">
+            Raised texture on the colored rim around the letters — not under the text.
+          </p>
+        </Disclosure>
+
         <Disclosure title="Hole" value={settings.holeEnabled ? formatCompact(settings.holeDiameter, unit) : "Off"}>
           <label className="flex items-center gap-2 text-sm text-zinc-700">
             <input
@@ -732,6 +779,22 @@ export function Studio() {
               onChange={(event) => patch({ holeEnabled: event.target.checked })}
             />
             Keyring hole
+          </label>
+          <label className="mt-2 block text-sm text-zinc-600" htmlFor="hole-style">
+            Style
+            <select
+              id="hole-style"
+              value={settings.holeStyle ?? "round"}
+              disabled={!settings.holeEnabled}
+              onChange={(event) => patch({ holeStyle: event.target.value as HoleStyle })}
+              className="mt-1 h-9 w-full rounded-lg border border-[#e6e7ec] bg-white px-2 text-sm text-zinc-700 disabled:opacity-50"
+            >
+              {HOLE_STYLES.map((entry) => (
+                <option key={entry.value} value={entry.value}>
+                  {entry.label}
+                </option>
+              ))}
+            </select>
           </label>
           <NumberField
             id="hole-diameter"
@@ -760,7 +823,7 @@ export function Studio() {
             ))}
           </div>
           <p className="text-xs leading-5 text-zinc-500">
-            Drag the hole in the preview. Moving an icon does not move the hole.
+            Drag the hole in the preview to move it. Left/right resets the drag offset.
           </p>
         </Disclosure>
 

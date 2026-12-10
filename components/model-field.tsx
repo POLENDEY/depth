@@ -13,6 +13,7 @@ import {
   isTiltedCut,
   MAX_SIZE,
   MODEL_FORMATS,
+  releaseImportedModel,
   SAMPLE_MODEL,
   sliceRings,
   smallestSize,
@@ -119,7 +120,9 @@ export function ModelField({ slug, label, settings, patch, onError }: Props) {
     setImporting(true);
     try {
       const modelId = await importModel(file);
+      const previous = settings.modelId;
       patch({ modelId, modelHole: null, modelCut: 0, modelSwitch: null, modelCutTilt: 0, modelCutTurn: 0, modelCutParts: null });
+      releaseImportedModel(previous);
       onError(null);
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : "Could not read that 3D model.");

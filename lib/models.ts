@@ -934,6 +934,69 @@ function levels(from: number, to: number, step: number) {
   return Array.from({ length: count + 1 }, (_, index) => from + ((to - from) * index) / count);
 }
 
+type TextClearWindow = { x: number; halfX: number; z: number; halfZ: number };
+
+// Continuous raised jacket around a rectangular footprint. Keeps a thin base swell so stripe
+// troughs never pinch to zero (that used to leave disconnected stacked plates after subtract).
+// Optional textClear flattens the front face under the letters so pattern never runs through text.
+function wallPatternSleeve(
+  keep: <T extends { delete(): void }>(item: T) => T,
+  texture: SurfacePattern,
+  faceW: number,
+  faceD: number,
+  cx: number,
+  cy: number,
+  low: number,
+  high: number,
+  from: number,
+  to: number,
+  preview: boolean,
+  textClear: TextClearWindow | null = null,
+) {
+  const { CrossSection } = manifoldKernel();
+  const outline = [
+    [-faceW / 2, -faceD / 2],
+    [faceW / 2, -faceD / 2],
+    [faceW / 2, faceD / 2],
+    [-faceW / 2, faceD / 2],
+  ] as [number, number][];
+  const spacing = preview ? 0.9 : 0.5;
+  const relief = 0.55;
+  const base = 0.12;
+  const grain = 1.5;
+  // Front edge is the first side of the outline (y = -faceD/2), s in [0, faceW].
+  const outsideText = (s: number, z: number) => {
+    if (!textClear || s < 0 || s > faceW) return 1;
+    const across = Math.abs(cx - faceW / 2 + s - textClear.x) - textClear.halfX;
+    const along = Math.abs(z - textClear.z) - textClear.halfZ;
+    return smoothstep(0, 1.2, Math.max(across, along));
+  };
+  const grow = (s: number, z: number, around: number) => {
+    const fade =
+      smoothstep(from + 0.5, from + 2.2, z) * (1 - smoothstep(to - 2.2, to - 0.5, z)) * outsideText(s, z);
+    if (fade <= 0) return 0;
+    return (base + relief * patternHeight(texture, s / grain, (z - low) / grain, around / grain)) * fade;
+  };
+  const samples = sampleOutline(
+    outline.map(([x, y]) => ({ x, y })),
+    spacing,
+  );
+  const rings = levels(low, high, spacing).map((z) => ringAt(samples, z, grow, cx, cy));
+  const shell = fuse([capFace(rings[0], -1), loft(rings, false), capFace(rings[rings.length - 1], 1)]);
+  const patterned = keep(solidFromPositions(shell.getAttribute("position").array as Float32Array));
+  shell.dispose();
+  const { Manifold } = manifoldKernel();
+  const core = keep(keep(new CrossSection([outline], "EvenOdd")).extrude(high - low).translate(cx, cy, low));
+  // Wall jacket only — strip the closed loft's top/bottom lids so upload holes (base, bore,
+  // open top) stay open after union.
+  const bumps = keep(patterned.subtract(core));
+  const pad = relief + base + 2;
+  const lid = 2.4;
+  const topLid = keep(Manifold.cube([faceW + pad * 2, faceD + pad * 2, lid], true).translate(cx, cy, high));
+  const bottomLid = keep(Manifold.cube([faceW + pad * 2, faceD + pad * 2, lid], true).translate(cx, cy, low));
+  return keep(keep(bumps.subtract(topLid)).subtract(bottomLid));
+}
+
 const HOUSING_RELIEF = 0.6;
 const CAP_RELIEF = 0.4;
 
@@ -2753,9 +2816,16 @@ const CASE_WALL = 3;
 // pocket for the lip. Raised text sits on the front (-y), reading up the side.
 function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQuality): KeychainModel {
   ensureCaseSample();
-  const id = settings.modelId || CASE_SAMPLE;
+  // Mesh data lives only in memory — persisted IDs from a prior session may be gone.
+  const wantedHousing = settings.modelId?.trim() || "";
+  const housingMissing = Boolean(wantedHousing && !importedModel(wantedHousing));
+  const id = housingMissing || !wantedHousing ? CASE_SAMPLE : wantedHousing;
   const model = importedModel(id);
   if (!model) throw new Error("That 3D model is no longer loaded. Upload it again.");
+  const wantedCap = settings.caseCapModelId?.trim() || "";
+  const capMissing = Boolean(wantedCap && !importedModel(wantedCap));
+  const capId = capMissing ? "" : wantedCap;
+  const capModel = capId ? importedModel(capId) : null;
   const { CrossSection, Manifold } = manifoldKernel();
   const preview = quality === "preview";
   const fine = preview ? 48 : 96;
@@ -2771,7 +2841,6 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
   const cut = Math.max(askedCut, deep + CASE_WALL - lip);
   const capHeight = Math.max(askedCapHeight, capDeep + CASE_WALL);
   const height = cut + capHeight;
-  const scale = height / model.height;
   const askedWall = clamp(settings.lipWall, 0.8, 5);
   const askedGap = clamp(settings.fitGap, 0.05, 0.8);
   let lipWall = askedWall;
@@ -2783,13 +2852,17 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
   const ceiling = Math.min(height - CASE_WALL, cut + capDeep);
   const problems: string[] = [];
   const fitted: string[] = [];
-  if (model.repair?.kind === "welded") {
-    problems.push("Your model had small gaps, doubled walls, or loose bits, so it was repaired automatically.");
-  } else if (model.repair?.kind === "rebuilt") {
-    problems.push(
-      `Your model had holes in its surface, so it was rebuilt as a solid with about ${(model.repair.detail * scale).toFixed(1)} mm detail.`,
-    );
-  }
+  if (housingMissing) problems.push("Your housing model was cleared — upload it again.");
+  if (capMissing) problems.push("Your cap model was cleared — upload it again.");
+  const noteRepair = (label: string, repair: typeof model.repair, detailScale: number) => {
+    if (repair?.kind === "welded") {
+      problems.push(`${label} had small gaps, doubled walls, or loose bits, so it was repaired automatically.`);
+    } else if (repair?.kind === "rebuilt") {
+      problems.push(
+        `${label} had holes in its surface, so it was rebuilt as a solid with about ${(repair.detail * detailScale).toFixed(1)} mm detail.`,
+      );
+    }
+  };
   if (cut > askedCut) {
     fitted.push(
       `The housing is ${cut.toFixed(1)} mm tall, not ${askedCut.toFixed(1)} mm, so its ${deep.toFixed(1)} mm inside depth keeps a ${CASE_WALL} mm floor.`,
@@ -2807,24 +2880,347 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
     return item;
   };
   try {
-    const body = keep(modelSolid(id, model.positions, preview).scale(scale));
-    const modelBox = body.boundingBox();
-    // The case is a plain square box around the object, so it always prints as a solid case: a
-    // thin or hollow object never turns into fins or a shell. Its width and depth are the same,
-    // taken from the object's longer side so it still fits inside; only the height follows the
-    // settings.
-    const side = Math.max(8, modelBox.max[0] - modelBox.min[0], modelBox.max[1] - modelBox.min[1]);
-    // Sharp square corners, matching the sample block: no border radius.
-    const outline = [
-      [-side / 2, -side / 2],
-      [side / 2, -side / 2],
-      [side / 2, side / 2],
-      [-side / 2, side / 2],
-    ] as [number, number][];
-    const centreX = (modelBox.min[0] + modelBox.max[0]) / 2;
-    const centreY = (modelBox.min[1] + modelBox.max[1]) / 2;
-    // The letters are laid out before the case is built, so the pattern can leave them a flat
-    // window: the texture never runs under or into the text.
+    const uploaded = Boolean(wantedHousing && !housingMissing);
+    const decorate = (settings.caseEditMode ?? "full") === "decorate" && uploaded;
+
+    // Decorate mode: show only what was uploaded — no auto-cut cap, lip, or bore.
+    // Wall texture and raised text are applied onto the mesh.
+    if (decorate) {
+      // Restore file millimeters (import normalizes the footprint to EXTENT for the clicker).
+      const housingScale = model.mmScale || 1;
+      const housingMesh = keep(modelSolid(id, model.positions, preview).scale(housingScale));
+      const housingExtent = housingMesh.boundingBox();
+      noteRepair("Your housing model", model.repair, housingScale);
+      let housingSolid = keep(housingMesh.translate(0, 0, -housingExtent.min[2]));
+      let housingBox = housingSolid.boundingBox();
+      const cx = (housingBox.min[0] + housingBox.max[0]) / 2;
+      const cy = (housingBox.min[1] + housingBox.max[1]) / 2;
+      const faceW = housingBox.max[0] - housingBox.min[0];
+      const faceD = housingBox.max[1] - housingBox.min[1];
+      const housingHeight = housingBox.max[2] - housingBox.min[2];
+      const textShift = clamp(settings.caseTextShift, -120, 120);
+      const textAcross = clamp(settings.caseTextAcross, -60, 60);
+      const textMiddle = housingHeight / 2 + textShift;
+      const texture = settings.surface;
+
+      const textLayout =
+        font && settings.text.trim()
+          ? layoutText(font, settings.text, clamp(settings.letterHeight, 4, 40), quality, { maxChars: 18 })
+          : null;
+      const textFits = textLayout?.glyphs.length
+        ? {
+            minX: Math.min(...textLayout.glyphs.map((glyph) => glyph.minX)),
+            maxX: Math.max(...textLayout.glyphs.map((glyph) => glyph.maxX)),
+            minY: Math.min(...textLayout.glyphs.map((glyph) => glyph.minY)),
+            maxY: Math.max(...textLayout.glyphs.map((glyph) => glyph.maxY)),
+          }
+        : null;
+      // Fit to the front face (width × height), not the diagonal "side" of a square footprint.
+      const textFit = textFits
+        ? Math.min(
+            1,
+            (housingHeight - 4) / Math.max(0.1, textFits.maxX - textFits.minX),
+            (faceW - 4) / Math.max(0.1, textFits.maxY - textFits.minY),
+          )
+        : 1;
+      // Flatten pattern under the letters (letters read up the front; layout X→Z, Y→-X).
+      const textClear: TextClearWindow | null = textFits
+        ? {
+            x: cx + textAcross,
+            halfX: ((textFits.maxY - textFits.minY) * textFit) / 2 + 1.5,
+            z: textMiddle,
+            halfZ: ((textFits.maxX - textFits.minX) * textFit) / 2 + 1.5,
+          }
+        : null;
+
+      // Raised wall jacket — pattern skips the text window so ribs never run through letters.
+      if (texture !== "plain" && settings.surfaceOn !== "caps") {
+        const sleeve = wallPatternSleeve(
+          keep,
+          texture,
+          faceW,
+          faceD,
+          cx,
+          cy,
+          0,
+          housingHeight,
+          0,
+          housingHeight,
+          preview,
+          textClear,
+        );
+        if (!sleeve.isEmpty()) housingSolid = keep(Manifold.union([housingSolid, sleeve]));
+        housingBox = housingSolid.boundingBox();
+      }
+
+      let raised: Solid | null = null;
+      if (textLayout && textFits) {
+        problems.push(...textLayout.warnings);
+        if (textFit < 1) problems.push("The text was shrunk to fit the front. Make the letters smaller or the case bigger.");
+        const divisions = preview ? 12 : 24;
+        const outlines = textLayout.shapes.map((shape) =>
+          keep(
+            new CrossSection(
+              [shape.getPoints(divisions), ...shape.holes.map((hole) => hole.getPoints(divisions))].map((ring) =>
+                ring.map((point) => [point.x, point.y] as [number, number]),
+              ),
+              "EvenOdd",
+            ),
+          ),
+        );
+        const letters = keep(
+          keep(CrossSection.union(outlines))
+            .translate([-(textFits.minX + textFits.maxX) / 2, -(textFits.minY + textFits.maxY) / 2])
+            .scale(textFit),
+        );
+        const thickness = clamp(settings.textThickness, 0.4, 3);
+        const frontY = housingBox.min[1];
+        // Letters sit on the front face (-y), extruded a short way into the wall.
+        const place = new THREE.Matrix4()
+          .makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0))
+          .setPosition(cx + textAcross, frontY + thickness + 0.15, textMiddle);
+        const prism = keep(
+          keep(letters.extrude(thickness + Math.min(faceD, 8) + 1)).transform(place.elements as Parameters<Solid["transform"]>[0]),
+        );
+        raised = keep(Manifold.difference([keep(prism.intersect(keep(housingSolid.translate(0, -thickness, 0)))), housingSolid]));
+        if (raised.isEmpty()) {
+          // Thin shells: keep only the letter volume in a slab just outside the front.
+          const outside = keep(prism.subtract(housingSolid));
+          const slab = keep(
+            Manifold.cube([faceW + 8, thickness + 1.2, housingHeight + 4], true).translate(
+              cx + textAcross,
+              frontY - thickness / 2,
+              textMiddle,
+            ),
+          );
+          raised = keep(outside.intersect(slab));
+        }
+        if (raised.isEmpty()) {
+          problems.push("The text is off the side of the model. Move it with Text position.");
+          raised = null;
+        }
+      }
+
+      const plain = (part: Solid) => plainGeometry(solidPositions(part));
+      const parts: THREE.BufferGeometry[] = [plain(housingSolid)];
+      let flipFrom: number | null = null;
+      if (capModel) {
+        const capScale = capModel.mmScale || 1;
+        const capMesh = keep(modelSolid(capId, capModel.positions, preview).scale(capScale));
+        const capExtent = capMesh.boundingBox();
+        noteRepair("Your cap model", capModel.repair, capScale);
+        let capSolid = keep(capMesh.translate(0, 0, -capExtent.min[2]));
+        if (texture !== "plain" && (settings.surfaceOn === "both" || settings.surfaceOn === "caps")) {
+          const capBox = capSolid.boundingBox();
+          const capW = capBox.max[0] - capBox.min[0];
+          const capD = capBox.max[1] - capBox.min[1];
+          const capH = capBox.max[2] - capBox.min[2];
+          const capCx = (capBox.min[0] + capBox.max[0]) / 2;
+          const capCy = (capBox.min[1] + capBox.max[1]) / 2;
+          const sleeve = wallPatternSleeve(keep, texture, capW, capD, capCx, capCy, 0, capH, 0, capH, preview);
+          if (!sleeve.isEmpty()) capSolid = keep(Manifold.union([capSolid, sleeve]));
+        }
+        const capBox = capSolid.boundingBox();
+        const assembled = preview && settings.caseAssembled;
+        if (assembled) {
+          parts.push(plain(capSolid).translate(0, 0, housingBox.max[2]));
+        } else {
+          const capX = housingBox.max[0] + 8 - capBox.min[0];
+          parts.push(plain(capSolid).translate(capX, 0, 0));
+          flipFrom = housingBox.max[0] + 4;
+        }
+      }
+      const base = fuse(parts);
+      base.computeBoundingBox();
+      const startX = base.boundingBox!.min.x;
+      const textGeom =
+        raised && !raised.isEmpty()
+          ? plain(raised)
+          : (() => {
+              const empty = new THREE.BufferGeometry();
+              empty.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
+              return empty;
+            })();
+      const built = pack(textGeom, base, problems);
+      const moved = built.base.boundingBox!.min.x - startX;
+      built.textDrag = {
+        shift: textShift,
+        across: textAcross,
+        flipFrom: flipFrom != null ? flipFrom + moved : null,
+      };
+      return built;
+    }
+
+    // Full customize: uploaded meshes are the case. The sample (no upload) still uses a square
+    // shell so the demo ribs/cut settings stay easy to show.
+    const housingScale = uploaded ? model.mmScale || 1 : (capModel ? cut : height) / model.height;
+    const housingBody = keep(modelSolid(id, model.positions, preview).scale(housingScale));
+    const housingExtent = housingBody.boundingBox();
+    noteRepair("Your housing model", model.repair, housingScale);
+    let side = Math.max(8, housingExtent.max[0] - housingExtent.min[0], housingExtent.max[1] - housingExtent.min[1]);
+    let centreX = (housingExtent.min[0] + housingExtent.max[0]) / 2;
+    let centreY = (housingExtent.min[1] + housingExtent.max[1]) / 2;
+    let caseSolid: Solid;
+    if (uploaded || capModel) {
+      // Sit the mesh on z = 0 and keep its own silhouette — do not replace it with a box.
+      const housingShell = keep(housingBody.translate(0, 0, -housingExtent.min[2]));
+      if (capModel) {
+        const capScale = capModel.mmScale || 1;
+        const capBody = keep(modelSolid(capId, capModel.positions, preview).scale(capScale));
+        const capExtent = capBody.boundingBox();
+        noteRepair("Your cap model", capModel.repair, capScale);
+        side = Math.max(side, capExtent.max[0] - capExtent.min[0], capExtent.max[1] - capExtent.min[1]);
+        centreX = (centreX + (capExtent.min[0] + capExtent.max[0]) / 2) / 2;
+        centreY = (centreY + (capExtent.min[1] + capExtent.max[1]) / 2) / 2;
+        const housingTop = housingShell.boundingBox().max[2];
+        const capShell = keep(capBody.translate(0, 0, housingTop - capExtent.min[2]));
+        caseSolid = keep(Manifold.union([housingShell, capShell]));
+      } else {
+        caseSolid = housingShell;
+      }
+      // Raised wall jacket on the upload (continuous sleeve — same as decorate mode).
+      if (settings.surface !== "plain") {
+        const box = caseSolid.boundingBox();
+        const faceW = box.max[0] - box.min[0];
+        const faceD = box.max[1] - box.min[1];
+        const cx = (box.min[0] + box.max[0]) / 2;
+        const cy = (box.min[1] + box.max[1]) / 2;
+        const low = box.min[2];
+        const high = box.max[2];
+        const from = settings.surfaceOn === "caps" ? Math.max(low, cut) : low;
+        const to = settings.surfaceOn === "housing" ? Math.min(high, cut) : high;
+        const textShiftEarly = clamp(settings.caseTextShift, -120, 120);
+        const textAcrossEarly = clamp(settings.caseTextAcross, -60, 60);
+        const textOnHousingEarly = cut >= height - cut;
+        const textMiddleEarly = (textOnHousingEarly ? cut / 2 : (cut + height) / 2) + textShiftEarly;
+        const textLayoutEarly =
+          font && settings.text.trim()
+            ? layoutText(font, settings.text, clamp(settings.letterHeight, 4, 40), quality, { maxChars: 18 })
+            : null;
+        const textFitsEarly = textLayoutEarly?.glyphs.length
+          ? {
+              minX: Math.min(...textLayoutEarly.glyphs.map((glyph) => glyph.minX)),
+              maxX: Math.max(...textLayoutEarly.glyphs.map((glyph) => glyph.maxX)),
+              minY: Math.min(...textLayoutEarly.glyphs.map((glyph) => glyph.minY)),
+              maxY: Math.max(...textLayoutEarly.glyphs.map((glyph) => glyph.maxY)),
+            }
+          : null;
+        const textFitEarly = textFitsEarly
+          ? Math.min(
+              1,
+              ((textOnHousingEarly ? cut : height - cut) - 6) / Math.max(0.1, textFitsEarly.maxX - textFitsEarly.minX),
+              (faceW - 4) / Math.max(0.1, textFitsEarly.maxY - textFitsEarly.minY),
+            )
+          : 1;
+        const textClearEarly: TextClearWindow | null = textFitsEarly
+          ? {
+              x: cx + textAcrossEarly,
+              halfX: ((textFitsEarly.maxY - textFitsEarly.minY) * textFitEarly) / 2 + 1.5,
+              z: textMiddleEarly,
+              halfZ: ((textFitsEarly.maxX - textFitsEarly.minX) * textFitEarly) / 2 + 1.5,
+            }
+          : null;
+        const sleeve = wallPatternSleeve(
+          keep,
+          settings.surface,
+          faceW,
+          faceD,
+          cx,
+          cy,
+          low,
+          high,
+          from,
+          to,
+          preview,
+          textClearEarly,
+        );
+        if (!sleeve.isEmpty()) caseSolid = keep(Manifold.union([caseSolid, sleeve]));
+        side = Math.max(side, faceW + 1.4, faceD + 1.4);
+        centreX = cx;
+        centreY = cy;
+      }
+    } else {
+      const modelBox = {
+        min: [centreX - side / 2, centreY - side / 2, 0],
+        max: [centreX + side / 2, centreY + side / 2, height],
+      };
+      // Sharp square corners, matching the sample block: no border radius.
+      const outline = [
+        [-side / 2, -side / 2],
+        [side / 2, -side / 2],
+        [side / 2, side / 2],
+        [-side / 2, side / 2],
+      ] as [number, number][];
+      const texture = settings.surface;
+      if (texture === "plain") {
+        caseSolid = keep(
+          keep(new CrossSection([outline], "EvenOdd"))
+            .extrude(modelBox.max[2] - modelBox.min[2])
+            .translate(centreX, centreY, modelBox.min[2]),
+        );
+      } else {
+        // Raised pattern on the sample's four walls. Bottom, cut and top stay flat.
+        const low = modelBox.min[2];
+        const high = modelBox.max[2];
+        const spacing = preview ? 0.9 : 0.5;
+        const relief = 0.6;
+        const grain = 1.5;
+        const to = settings.surfaceOn === "housing" ? cut : high;
+        const from = settings.surfaceOn === "caps" ? cut : low;
+        const textShiftEarly = clamp(settings.caseTextShift, -120, 120);
+        const textAcrossEarly = clamp(settings.caseTextAcross, -60, 60);
+        const textOnHousingEarly = cut >= height - cut;
+        const textMiddleEarly = (textOnHousingEarly ? cut / 2 : (cut + height) / 2) + textShiftEarly;
+        const textLayoutEarly =
+          font && settings.text.trim()
+            ? layoutText(font, settings.text, clamp(settings.letterHeight, 4, 40), quality, { maxChars: 18 })
+            : null;
+        const textFitsEarly = textLayoutEarly?.glyphs.length
+          ? {
+              minX: Math.min(...textLayoutEarly.glyphs.map((glyph) => glyph.minX)),
+              maxX: Math.max(...textLayoutEarly.glyphs.map((glyph) => glyph.maxX)),
+              minY: Math.min(...textLayoutEarly.glyphs.map((glyph) => glyph.minY)),
+              maxY: Math.max(...textLayoutEarly.glyphs.map((glyph) => glyph.maxY)),
+            }
+          : null;
+        const textFitEarly = textFitsEarly
+          ? Math.min(
+              1,
+              ((textOnHousingEarly ? cut : height - cut) - 6) / (textFitsEarly.maxX - textFitsEarly.minX),
+              (side - 4) / (textFitsEarly.maxY - textFitsEarly.minY),
+            )
+          : 1;
+        const textWindowEarly = textFitsEarly
+          ? {
+              x: centreX + textAcrossEarly,
+              halfX: ((textFitsEarly.maxY - textFitsEarly.minY) * textFitEarly) / 2 + 1.5,
+              z: textMiddleEarly,
+              halfZ: ((textFitsEarly.maxX - textFitsEarly.minX) * textFitEarly) / 2 + 1.5,
+            }
+          : null;
+        const outsideText = (s: number, z: number) => {
+          if (!textWindowEarly || s < 0 || s > side) return 1;
+          const across = Math.abs(centreX - side / 2 + s - textWindowEarly.x) - textWindowEarly.halfX;
+          const along = Math.abs(z - textWindowEarly.z) - textWindowEarly.halfZ;
+          return smoothstep(0, 1.2, Math.max(across, along));
+        };
+        const grow = (s: number, z: number, around: number) =>
+          relief *
+          patternHeight(texture, s / grain, (z - low) / grain, around / grain) *
+          outsideText(s, z) *
+          smoothstep(from + 0.4, from + 2.4, z) *
+          (1 - smoothstep(to - 2.4, to - 0.4, z));
+        const samples = sampleOutline(
+          outline.map(([x, y]) => ({ x, y })),
+          spacing,
+        );
+        const rings = levels(low, high, spacing).map((z) => ringAt(samples, z, grow, centreX, centreY));
+        const shell = fuse([capFace(rings[0], -1), loft(rings, false), capFace(rings[rings.length - 1], 1)]);
+        caseSolid = keep(solidFromPositions(shell.getAttribute("position").array as Float32Array));
+        shell.dispose();
+      }
+    }
+    // The letters are laid out before bores are cut, so they can sit on the case's own faces.
     const textShift = clamp(settings.caseTextShift, -120, 120);
     const textAcross = clamp(settings.caseTextAcross, -60, 60);
     const textOnHousing = cut >= height - cut;
@@ -2848,57 +3244,6 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
           (side - 4) / (textFits.maxY - textFits.minY),
         )
       : 1;
-    const textWindow = textFits
-      ? {
-          x: centreX + textAcross,
-          halfX: ((textFits.maxY - textFits.minY) * textFit) / 2 + 1.5,
-          z: textMiddle,
-          halfZ: ((textFits.maxX - textFits.minX) * textFit) / 2 + 1.5,
-        }
-      : null;
-    const texture = settings.surface;
-    let caseSolid: Solid;
-    if (texture === "plain") {
-      caseSolid = keep(
-        keep(new CrossSection([outline], "EvenOdd"))
-          .extrude(modelBox.max[2] - modelBox.min[2])
-          .translate(centreX, centreY, modelBox.min[2]),
-      );
-    } else {
-      // The texture is a raised pattern on the case's four walls. The square outline is
-      // sampled around and pushed out at each height, so the wall follows the pattern with
-      // no step at the corners. The bottom, the cut and the top stay flat for printing.
-      const low = modelBox.min[2];
-      const high = modelBox.max[2];
-      const spacing = preview ? 0.9 : 0.5;
-      const relief = 0.6;
-      // A case is bigger than a clicker, so its pattern is bigger too: it reads clearly and
-      // stays smooth with the points a preview can afford.
-      const grain = 1.5;
-      const to = settings.surfaceOn === "housing" ? cut : high;
-      const from = settings.surfaceOn === "caps" ? cut : low;
-      // Keep the pattern off the front face around the letters: 0 inside the window, 1 outside.
-      const outsideText = (s: number, z: number) => {
-        if (!textWindow || s < 0 || s > side) return 1;
-        const across = Math.abs(centreX - side / 2 + s - textWindow.x) - textWindow.halfX;
-        const along = Math.abs(z - textWindow.z) - textWindow.halfZ;
-        return smoothstep(0, 1.2, Math.max(across, along));
-      };
-      const grow = (s: number, z: number, around: number) =>
-        relief *
-        patternHeight(texture, s / grain, (z - low) / grain, around / grain) *
-        outsideText(s, z) *
-        smoothstep(from + 0.4, from + 2.4, z) *
-        (1 - smoothstep(to - 2.4, to - 0.4, z));
-      const samples = sampleOutline(
-        outline.map(([x, y]) => ({ x, y })),
-        spacing,
-      );
-      const rings = levels(low, high, spacing).map((z) => ringAt(samples, z, grow, centreX, centreY));
-      const shell = fuse([capFace(rings[0], -1), loft(rings, false), capFace(rings[rings.length - 1], 1)]);
-      caseSolid = keep(solidFromPositions(shell.getAttribute("position").array as Float32Array));
-      shell.dispose();
-    }
     // Everything below measures the case itself, so text and cuts sit on its own faces.
     const box = caseSolid.boundingBox();
     const section = keep(caseSolid.slice(cut));
@@ -3118,6 +3463,9 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
         .setPosition(cx + textAcross, cy, middle);
       const prism = keep(keep(letters.extrude(reach)).transform(place.elements as Parameters<Solid["transform"]>[0]));
       raised = keep(Manifold.difference([keep(prism.intersect(keep(caseSolid.translate(0, -thickness, 0)))), caseSolid]));
+      if (raised.isEmpty()) {
+        raised = keep(prism.subtract(caseSolid));
+      }
       if (raised.isEmpty()) {
         problems.push("The text is off the side of the model. Move it with Text position.");
         raised = null;

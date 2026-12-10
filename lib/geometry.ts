@@ -7,6 +7,26 @@ import { charmLayers, charmRings, isEmojiCharm } from "./charms";
 
 export type HoleSide = "left" | "right";
 export type MeshQuality = "preview" | "print";
+export type HoleStyle = "round" | "smooth" | "capsule" | "ring" | "heart" | "star";
+export type BasePattern = "plain" | "ribs" | "stripes" | "waves" | "diamond" | "dots";
+
+export const HOLE_STYLES: { value: HoleStyle; label: string }[] = [
+  { value: "round", label: "Round tab" },
+  { value: "smooth", label: "Super smooth slide" },
+  { value: "capsule", label: "Capsule" },
+  { value: "ring", label: "Round ring" },
+  { value: "heart", label: "Heart" },
+  { value: "star", label: "Star" },
+];
+
+export const BASE_PATTERNS: { value: BasePattern; label: string }[] = [
+  { value: "plain", label: "Plain" },
+  { value: "ribs", label: "Vertical ribs" },
+  { value: "stripes", label: "Horizontal stripes" },
+  { value: "waves", label: "Waves" },
+  { value: "diamond", label: "Diamond knurl" },
+  { value: "dots", label: "Dots" },
+];
 
 export type CharmPlacement = {
   id: string;
@@ -26,6 +46,8 @@ export type KeychainParams = {
   holeEnabled: boolean;
   holeDiameter: number;
   holeSide: HoleSide;
+  holeStyle: HoleStyle;
+  surface: BasePattern;
   baseThickness: number;
   textThickness: number;
   charms: CharmPlacement[];
@@ -184,6 +206,7 @@ type TextPart = { shapes: THREE.Shape[]; slot: number };
 type Profile = {
   textParts: TextPart[];
   baseShapes: THREE.Shape[];
+  patternShapes: THREE.Shape[];
   warnings: string[];
   charmBounds: CharmBox[];
   hole: { x: number; y: number; radius: number } | null;
@@ -211,6 +234,8 @@ export function buildKeychain(
     lineSpacing: clamp(params.lineSpacing, LIMITS.lineSpacing[0], LIMITS.lineSpacing[1]),
     outline: clamp(params.outline, LIMITS.outline[0], LIMITS.outline[1]),
     holeDiameter: clamp(params.holeDiameter, LIMITS.holeDiameter[0], LIMITS.holeDiameter[1]),
+    holeStyle: HOLE_STYLES.some((entry) => entry.value === params.holeStyle) ? params.holeStyle : "round",
+    surface: BASE_PATTERNS.some((entry) => entry.value === params.surface) ? params.surface : "plain",
     baseThickness: clamp(params.baseThickness, LIMITS.baseThickness[0], LIMITS.baseThickness[1]),
     textThickness: clamp(params.textThickness, LIMITS.textThickness[0], LIMITS.textThickness[1]),
     charms: sanitizeCharms(params.charms, params.letterHeight * 1.42),
@@ -234,7 +259,22 @@ export function buildKeychain(
   const profile = getProfile(font, safe, quality);
   const textGeometry = extrudeParts(profile.textParts, safe.textThickness + FUSE);
   textGeometry.translate(0, 0, safe.baseThickness - FUSE);
-  const baseGeometry = extrude(profile.baseShapes, safe.baseThickness);
+  let baseGeometry: THREE.BufferGeometry = extrude(profile.baseShapes, safe.baseThickness);
+  if (profile.patternShapes.length) {
+    const bump = 0.55;
+    const raised = extrude(profile.patternShapes, bump);
+    raised.translate(0, 0, safe.baseThickness - 0.08);
+    const pieces = [baseGeometry.index ? baseGeometry.toNonIndexed() : baseGeometry, raised.index ? raised.toNonIndexed() : raised];
+    const merged = mergeGeometries(pieces, false);
+    if (merged) {
+      for (const piece of pieces) if (piece !== baseGeometry) piece.dispose();
+      if (pieces[0] !== baseGeometry) baseGeometry.dispose();
+      baseGeometry = merged;
+      baseGeometry.computeBoundingBox();
+    } else {
+      raised.dispose();
+    }
+  }
 
   const box = new THREE.Box3()
     .setFromBufferAttribute(textGeometry.getAttribute("position") as THREE.BufferAttribute)
@@ -265,16 +305,28 @@ export function buildKeychain(
   const hole = profile.hole
     ? { x: profile.hole.x - centerX, y: profile.hole.y - centerY, radius: profile.hole.radius }
     : null;
+  // Opening size for dimension overlays (drag `radius` is the tab grab area, not the bore).
+  const holes = hole
+    ? [
+        {
+          diameter: safe.holeDiameter,
+          at: [hole.x, hole.y, size.z / 2] as [number, number, number],
+          axis: "z" as const,
+        },
+      ]
+    : undefined;
 
   return {
     text: textGeometry,
     base: baseGeometry,
     width: size.x,
     height: size.y,
-    depth: safe.baseThickness + safe.textThickness,
+    // Match the measured solid so thickness labels agree with the dimension lines.
+    depth: size.z,
     warnings,
     charmBounds,
     hole,
+    holes,
   };
 }
 
@@ -289,6 +341,8 @@ function getProfile(font: Font, params: KeychainParams, quality: MeshQuality) {
     params.holeEnabled,
     params.holeDiameter.toFixed(2),
     params.holeSide,
+    params.holeStyle,
+    params.surface,
     JSON.stringify(params.charms),
     params.charmBase.toFixed(2),
     params.holeOffsetX.toFixed(2),
@@ -365,6 +419,7 @@ function getProfile(font: Font, params: KeychainParams, quality: MeshQuality) {
 
   const eyeballs = eyeBaseShapes(charmPiece.eyes);
   const textParts = splitTextByLine(lineRings, textPaths, charmPaths, charmPiece.eyes);
+  const patternShapes = rimPatternShapes(basePaths, textPaths, params.surface, params.outline);
   const holeSpot = params.holeEnabled ? placeHole(letterBox, params, settings.circleSegments) : null;
   if (holeSpot) {
     const withTab = clean(unionPaths([...basePaths, holeSpot.outer]));
@@ -376,6 +431,7 @@ function getProfile(font: Font, params: KeychainParams, quality: MeshQuality) {
     const profile = {
       textParts,
       baseShapes: [...shapes.shapes, ...eyeballs],
+      patternShapes,
       warnings,
       charmBounds,
       hole: { x: holeSpot.x, y: holeSpot.y, radius: holeSpot.radius },
@@ -389,6 +445,7 @@ function getProfile(font: Font, params: KeychainParams, quality: MeshQuality) {
   const profile = {
     textParts,
     baseShapes: [...pathsToShapes(basePaths), ...eyeballs],
+    patternShapes,
     warnings,
     charmBounds,
     hole: null,
@@ -980,19 +1037,235 @@ function placeHole(
 ) {
   const holeRadius = params.holeDiameter / 2;
   const wall = Math.max(1.8, params.outline * 0.6);
-  const outerRadius = holeRadius + wall;
+  const side = params.holeSide === "left" ? -1 : 1;
   const anchorX =
     params.holeSide === "left" ? letterBox.minX - holeRadius * 0.55 : letterBox.maxX + holeRadius * 0.55;
   const anchorY = (letterBox.minY + letterBox.maxY) / 2;
   const x = anchorX + params.holeOffsetX;
   const y = anchorY + params.holeOffsetY;
+  const style = params.holeStyle ?? "round";
+  const hole = circlePath(x, y, holeRadius, segments);
+
+  if (style === "smooth") {
+    // Long capsule that blends into the body so a ring slides on smoothly.
+    const halfW = holeRadius + wall * 1.2;
+    const tip = x + side * (holeRadius + wall + 6);
+    const root = x - side * (wall + 2.2);
+    const mid = (tip + root) / 2;
+    const length = Math.abs(tip - root);
+    return {
+      x,
+      y,
+      radius: Math.max(halfW, length / 2),
+      outer: stadiumPath(mid, y, length, halfW, segments),
+      inner: circlePath(x + side * 1.4, y, holeRadius, segments),
+    };
+  }
+
+  if (style === "capsule") {
+    const halfW = holeRadius + wall;
+    const length = holeRadius * 2 + wall * 2 + 3;
+    return {
+      x,
+      y,
+      radius: Math.max(halfW, length / 2),
+      outer: stadiumPath(x, y, length, halfW, segments),
+      inner: hole,
+    };
+  }
+
+  if (style === "ring") {
+    const outerR = holeRadius + 2.6;
+    const center = x + side * (outerR * 0.15);
+    return {
+      x: center,
+      y,
+      radius: outerR + 1.2,
+      outer: circlePath(center, y, outerR, segments),
+      inner: circlePath(center, y, holeRadius, segments),
+    };
+  }
+
+  if (style === "heart") {
+    const scale = (holeRadius + wall) / 9.5;
+    const cx = x + side * scale * 2;
+    const outer = heartPath(cx, y, scale, side, segments);
+    return {
+      x: cx,
+      y,
+      radius: 18 * scale,
+      outer,
+      inner: circlePath(cx - side * scale * 0.4, y - scale * 2.2, holeRadius, segments),
+    };
+  }
+
+  if (style === "star") {
+    const inner = holeRadius + 2.1;
+    const outerR = inner * 1.75;
+    const cx = x + side * (outerR * 0.1);
+    return {
+      x: cx,
+      y,
+      radius: outerR + 1,
+      outer: starPath(cx, y, outerR, inner, segments),
+      inner: circlePath(cx, y, holeRadius, segments),
+    };
+  }
+
+  const outerRadius = holeRadius + wall;
   return {
     x,
     y,
     radius: outerRadius,
     outer: circlePath(x, y, outerRadius, segments),
-    inner: circlePath(x, y, holeRadius, segments),
+    inner: hole,
   };
+}
+
+function stadiumPath(cx: number, cy: number, length: number, radius: number, segments: number) {
+  const half = Math.max(0.2, length / 2 - radius);
+  const steps = Math.max(8, Math.floor(segments / 2));
+  const ring: Ring = [];
+  for (let index = 0; index <= steps; index += 1) {
+    const angle = -Math.PI / 2 + (Math.PI * index) / steps;
+    ring.push({ x: cx + half + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius });
+  }
+  for (let index = 0; index <= steps; index += 1) {
+    const angle = Math.PI / 2 + (Math.PI * index) / steps;
+    ring.push({ x: cx - half + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius });
+  }
+  return toClipper([ring])[0];
+}
+
+function heartPath(cx: number, cy: number, scale: number, side: number, segments: number) {
+  // Tip points toward the letters so the lobe sits on the keyring side.
+  const ring: Ring = [];
+  const steps = Math.max(32, segments * 2);
+  for (let index = 0; index <= steps; index += 1) {
+    const t = (index / steps) * Math.PI * 2;
+    const px = 16 * Math.sin(t) ** 3;
+    const py = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+    // Rotate so +x (tip) faces the letters (-side).
+    ring.push({ x: cx - side * py * scale, y: cy + px * scale });
+  }
+  return toClipper([ring])[0];
+}
+
+function starPath(cx: number, cy: number, outer: number, inner: number, segments: number) {
+  const ring: Ring = [];
+  const points = 10;
+  for (let index = 0; index < points; index += 1) {
+    const angle = -Math.PI / 2 + (index * Math.PI) / 5;
+    const radius = index % 2 ? inner : outer;
+    ring.push({ x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius });
+  }
+  void segments;
+  return toClipper([ring])[0];
+}
+
+// Raised texture on the rim around the letters (not under the text).
+function rimPatternShapes(basePaths: Paths, textPaths: Paths, pattern: BasePattern, outline: number) {
+  if (pattern === "plain" || !basePaths.length) return [] as THREE.Shape[];
+  const keepOut = offsetPaths(textPaths.length ? textPaths : basePaths, Math.max(0.7, outline * 0.28), 0.02);
+  const rimTree = differencePaths(basePaths, keepOut.length ? keepOut : basePaths);
+  const rim = clean(ClipperLib.Clipper.PolyTreeToPaths(rimTree), 0.004);
+  if (!rim.length) return [];
+  const bounds = pathBounds(rim);
+  const stamps = patternStampPaths(bounds, pattern);
+  if (!stamps.length) return [];
+  const clipper = new ClipperLib.Clipper(0);
+  clipper.AddPaths(stamps, ClipperLib.PolyType.ptSubject, true);
+  clipper.AddPaths(rim, ClipperLib.PolyType.ptClip, true);
+  const tree = new ClipperLib.PolyTree();
+  const ok = clipper.Execute(
+    ClipperLib.ClipType.ctIntersection,
+    tree,
+    ClipperLib.PolyFillType.pftNonZero,
+    ClipperLib.PolyFillType.pftNonZero,
+  );
+  if (!ok) return [];
+  const clipped = clean(ClipperLib.Clipper.PolyTreeToPaths(tree), 0.004);
+  if (!clipped.length) return [];
+  try {
+    return exPolygonsToShapes(pathsToTree(clipped), SCALE, 0.05).shapes.filter(
+      (shape) => Math.abs(THREE.ShapeUtils.area(shape.getPoints())) > 0.08,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function patternStampPaths(
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  pattern: BasePattern,
+) {
+  const rings: Ring[] = [];
+  const width = bounds.maxX - bounds.minX;
+  const height = bounds.maxY - bounds.minY;
+  if (!(width > 0.5 && height > 0.5)) return [] as Paths;
+
+  if (pattern === "ribs") {
+    const step = 2.4;
+    const half = 0.45;
+    for (let x = bounds.minX + step * 0.5; x <= bounds.maxX; x += step) {
+      rings.push([
+        { x: x - half, y: bounds.minY - 1 },
+        { x: x + half, y: bounds.minY - 1 },
+        { x: x + half, y: bounds.maxY + 1 },
+        { x: x - half, y: bounds.maxY + 1 },
+      ]);
+    }
+  } else if (pattern === "stripes") {
+    const step = 2.4;
+    const half = 0.42;
+    for (let y = bounds.minY + step * 0.5; y <= bounds.maxY; y += step) {
+      rings.push([
+        { x: bounds.minX - 1, y: y - half },
+        { x: bounds.maxX + 1, y: y - half },
+        { x: bounds.maxX + 1, y: y + half },
+        { x: bounds.minX - 1, y: y + half },
+      ]);
+    }
+  } else if (pattern === "waves") {
+    const step = 2.8;
+    const amp = 0.7;
+    const half = 0.38;
+    for (let y = bounds.minY + step * 0.5; y <= bounds.maxY; y += step) {
+      const top: Ring = [];
+      const bottom: Ring = [];
+      for (let x = bounds.minX - 1; x <= bounds.maxX + 1; x += 0.8) {
+        const wave = amp * Math.sin(((x - bounds.minX) / Math.max(8, width)) * Math.PI * 2);
+        top.push({ x, y: y + half + wave });
+        bottom.push({ x, y: y - half + wave });
+      }
+      rings.push([...top, ...bottom.reverse()]);
+    }
+  } else if (pattern === "diamond") {
+    const step = 3.2;
+    const half = 1.05;
+    for (let y = bounds.minY; y <= bounds.maxY + step; y += step) {
+      for (let x = bounds.minX; x <= bounds.maxX + step; x += step) {
+        rings.push([
+          { x, y: y - half },
+          { x: x + half, y },
+          { x, y: y + half },
+          { x: x - half, y },
+        ]);
+      }
+    }
+  } else if (pattern === "dots") {
+    const step = 3;
+    const radius = 0.7;
+    const segs = 12;
+    for (let row = 0, y = bounds.minY + step * 0.5; y <= bounds.maxY; row += 1, y += step * 0.9) {
+      const shift = row % 2 ? step / 2 : 0;
+      for (let x = bounds.minX + step * 0.5 + shift; x <= bounds.maxX; x += step) {
+        rings.push(circleRing(x, y, radius, segs));
+      }
+    }
+  }
+
+  return toClipper(rings);
 }
 
 type FacePolygon = { outer: Path; holes: Path[] };

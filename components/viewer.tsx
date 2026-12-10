@@ -1231,7 +1231,10 @@ function addDimensions(group: THREE.Group, model: KeychainModel) {
   );
   const min = bounds.min;
   const max = bounds.max;
-  const offset = Math.max(3, Math.max(model.width, model.height) * 0.08);
+  const length = max.x - min.x;
+  const width = max.y - min.y;
+  const thickness = max.z - min.z;
+  const offset = Math.max(3, Math.max(length, width) * 0.08);
   const z = max.z + 0.6;
   const annotations = [
     {
@@ -1239,7 +1242,7 @@ function addDimensions(group: THREE.Group, model: KeychainModel) {
         new THREE.Vector3(min.x, min.y - offset, z),
         new THREE.Vector3(max.x, min.y - offset, z),
       ],
-      label: `${model.width.toFixed(1)} mm`,
+      label: `Length ${length.toFixed(1)} mm`,
       labelAt: new THREE.Vector3((min.x + max.x) / 2, min.y - offset, z),
     },
     {
@@ -1247,7 +1250,7 @@ function addDimensions(group: THREE.Group, model: KeychainModel) {
         new THREE.Vector3(max.x + offset, min.y, z),
         new THREE.Vector3(max.x + offset, max.y, z),
       ],
-      label: `${model.height.toFixed(1)} mm`,
+      label: `Width ${width.toFixed(1)} mm`,
       labelAt: new THREE.Vector3(max.x + offset, (min.y + max.y) / 2, z),
     },
     {
@@ -1255,7 +1258,7 @@ function addDimensions(group: THREE.Group, model: KeychainModel) {
         new THREE.Vector3(min.x - offset * 0.65, max.y + offset * 0.4, min.z),
         new THREE.Vector3(min.x - offset * 0.65, max.y + offset * 0.4, max.z),
       ],
-      label: `${model.depth.toFixed(1)} mm`,
+      label: `Thick ${thickness.toFixed(1)} mm`,
       labelAt: new THREE.Vector3(min.x - offset * 0.65, max.y + offset * 0.4, (min.z + max.z) / 2),
     },
   ];
@@ -1269,38 +1272,59 @@ function addDimensions(group: THREE.Group, model: KeychainModel) {
     group.add(line, dimensionLabel(annotation.label, annotation.labelAt, model));
   }
 
-  // A circle on each opening, with its diameter, so the holes are measured too.
-  const reach = Math.max(6, Math.max(model.width, model.height) * 0.12);
+  // Circle on each opening, with a leader from the Diameter label into the hole.
+  const leader = Math.max(8, Math.max(length, width) * 0.14);
   for (const hole of model.holes ?? []) {
     const radius = hole.diameter / 2;
     const centre = new THREE.Vector3(...hole.at);
-    const points: THREE.Vector3[] = [];
+    const along =
+      hole.axis === "z"
+        ? new THREE.Vector3(1, 0, 0)
+        : hole.axis === "y"
+          ? new THREE.Vector3(1, 0, 0)
+          : new THREE.Vector3(0, 1, 0);
+    const across =
+      hole.axis === "z"
+        ? new THREE.Vector3(0, 1, 0)
+        : hole.axis === "y"
+          ? new THREE.Vector3(0, 0, 1)
+          : new THREE.Vector3(0, 0, 1);
+    const ringPoints: THREE.Vector3[] = [];
     for (let step = 0; step <= 48; step += 1) {
       const angle = (step / 48) * Math.PI * 2;
-      const across = Math.cos(angle) * radius;
-      const up = Math.sin(angle) * radius;
-      points.push(
-        hole.axis === "z"
-          ? new THREE.Vector3(centre.x + across, centre.y + up, centre.z)
-          : hole.axis === "y"
-            ? new THREE.Vector3(centre.x + across, centre.y, centre.z + up)
-            : new THREE.Vector3(centre.x, centre.y + across, centre.z + up),
+      ringPoints.push(
+        centre
+          .clone()
+          .addScaledVector(along, Math.cos(angle) * radius)
+          .addScaledVector(across, Math.sin(angle) * radius),
       );
     }
-    // The ring and its label hide behind the case, so an opening on the far side or the
-    // bottom shows only when you turn the model to it.
     const ring = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(points),
-      new THREE.LineBasicMaterial({ color: "#2563eb" }),
+      new THREE.BufferGeometry().setFromPoints(ringPoints),
+      new THREE.LineBasicMaterial({ color: "#2563eb", depthTest: false }),
     );
-    const labelAt = points[0].clone().sub(centre).normalize().multiplyScalar(radius + reach).add(centre);
-    group.add(ring, dimensionLabel(`Ø ${hole.diameter.toFixed(1)} mm`, labelAt, model, false));
+    ring.renderOrder = 10;
+
+    // Point the callout away from the model center so it stays clear of L/W/T.
+    const away = centre.clone();
+    away.x += centre.x >= 0 ? 1 : -1;
+    away.y += centre.y >= 0 ? 0.35 : -0.35;
+    if (hole.axis !== "z") away.z += 0.4;
+    const dir = away.sub(centre).normalize();
+    const onRim = centre.clone().addScaledVector(dir, radius);
+    const labelAt = centre.clone().addScaledVector(dir, radius + leader);
+    const callout = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([onRim, labelAt]),
+      new THREE.LineBasicMaterial({ color: "#2563eb", depthTest: false }),
+    );
+    callout.renderOrder = 10;
+    group.add(ring, callout, dimensionLabel(`Diameter ${hole.diameter.toFixed(1)} mm`, labelAt, model));
   }
 }
 
 function dimensionLabel(label: string, position: THREE.Vector3, model: KeychainModel, onTop = true) {
   const canvas = document.createElement("canvas");
-  canvas.width = 320;
+  canvas.width = 420;
   canvas.height = 96;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Could not create dimension labels.");
@@ -1308,14 +1332,14 @@ function dimensionLabel(label: string, position: THREE.Vector3, model: KeychainM
   context.strokeStyle = "#bfdbfe";
   context.lineWidth = 5;
   context.beginPath();
-  context.roundRect(4, 4, 312, 88, 18);
+  context.roundRect(4, 4, 412, 88, 18);
   context.fill();
   context.stroke();
   context.fillStyle = "#1e3a8a";
-  context.font = "bold 38px Arial, sans-serif";
+  context.font = "bold 36px Arial, sans-serif";
   context.textAlign = "center";
   context.textBaseline = "middle";
-  context.fillText(label, 160, 48);
+  context.fillText(label, 210, 48, 380);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(

@@ -15,6 +15,31 @@ const LEVELS = 96;
 
 export const MODEL_FORMATS = ".stl,.obj,.glb,.gltf,.3mf";
 
+// Catch empty sketch placeholders only. Real binary STLs often put the word "solid" in the
+// 80-byte header — that must NOT be treated as ASCII (decoding a multi-MB binary as text
+// freezes the tab and then falsely reports "no triangles").
+function assertStlHasMesh(buffer: ArrayBuffer) {
+  if (buffer.byteLength < 84) {
+    throw new Error(
+      "That STL is too small to hold a mesh. Export a solid body as STL — sketches and empty files will not work.",
+    );
+  }
+  const triangles = new DataView(buffer).getUint32(80, true);
+  const binarySize = 84 + triangles * 50;
+  // Exact (or slightly padded) binary size with triangles → good mesh.
+  if (triangles > 0 && buffer.byteLength >= binarySize) return;
+  // Empty binary header only (e.g. Fusion BodySketch placeholder).
+  if (triangles === 0 && buffer.byteLength < 200) {
+    throw new Error(
+      "That STL has no triangles. Export the solid body (not a sketch or empty BodySketch) as a mesh from your CAD app.",
+    );
+  }
+  // ASCII STL: peek at the start only — never decode the whole file.
+  const peek = new TextDecoder("latin1").decode(buffer.slice(0, Math.min(8192, buffer.byteLength))).toLowerCase();
+  if (peek.includes("facet") && peek.includes("vertex")) return;
+  // Odd exporters: let STLLoader try; empty geometry still fails after parse.
+}
+
 // Side view along `axis` (the model's thinner horizontal direction): `distance` is how far
 // each cell is from empty space, in model units, so a hole can find solid material.
 type SideView = {
@@ -40,6 +65,9 @@ export type ImportedModel = {
   // are `factor` times as big. Uploads themselves have no frame and a factor of 1.
   frame: THREE.Matrix4 | null;
   factor: number;
+  // Millimeters per normalized model unit, assuming the file was authored in mm (STL usual).
+  // positions * mmScale restores the upload's real size after the EXTENT normalize.
+  mmScale: number;
 };
 
 const models = new Map<string, ImportedModel>();
@@ -47,6 +75,12 @@ let counter = 0;
 
 export function importedModel(id: string) {
   return models.get(id) ?? null;
+}
+
+// Drop a previous upload from memory. Sample placeholders stay loaded.
+export function releaseImportedModel(id: string) {
+  if (!id || id === CASE_SAMPLE || id === SAMPLE_MODEL) return;
+  models.delete(id);
 }
 
 export async function importModel(file: File) {
@@ -61,8 +95,10 @@ export async function readModelFile(file: File) {
   let object: THREE.Object3D;
   let yUp = false;
   if (extension === "stl") {
+    const buffer = await file.arrayBuffer();
+    assertStlHasMesh(buffer);
     const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
-    object = new THREE.Mesh(new STLLoader().parse(await file.arrayBuffer()));
+    object = new THREE.Mesh(new STLLoader().parse(buffer));
   } else if (extension === "obj") {
     const { OBJLoader } = await import("three/examples/jsm/loaders/OBJLoader.js");
     object = new OBJLoader().parse(await file.text());
@@ -94,7 +130,11 @@ export async function readModelFile(file: File) {
     geometry.dispose();
   });
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  if (!total) throw new Error("That file has no 3D surfaces in it.");
+  if (!total) {
+    throw new Error(
+      "That file has no triangles. Export a solid mesh from your CAD app (not a sketch, construction body, or empty placeholder).",
+    );
+  }
   if (total / 9 > MAX_TRIANGLES) throw new Error("That model has over 2 million triangles. Simplify it and upload it again.");
   const positions = new Float32Array(total);
   let at = 0;
@@ -127,6 +167,8 @@ export function registerModel(name: string, raw: Float32Array, repair: MeshRepai
     repair: repair?.kind === "rebuilt" ? { kind: "rebuilt", detail: repair.detail * scale } : repair,
     frame: null,
     factor: 1,
+    // File units (mm) → normalized: × scale; back to mm: × (span / EXTENT).
+    mmScale: span / EXTENT,
   };
   const id = `model-${++counter}`;
   models.set(id, model);
@@ -174,6 +216,7 @@ export function cutFrameModel(id: string, tilt: number, turn: number) {
     repair: source.repair,
     frame,
     factor,
+    mmScale: source.mmScale / factor,
   });
   return key;
 }

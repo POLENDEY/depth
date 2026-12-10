@@ -15,11 +15,9 @@ export function formatLength(mm: number, unit: Unit) {
   return `${(mm / MM_PER_IN).toFixed(2)} in`;
 }
 
+// Flat models: length along X, width across Y, thickness up Z.
 export function formatSize(width: number, height: number, depth: number, unit: Unit) {
-  const values =
-    unit === "mm"
-      ? [width, height, depth].map((value) => value.toFixed(1))
-      : [width, height, depth].map((value) => (value / MM_PER_IN).toFixed(2));
+  const fmt = (mm: number) => (unit === "mm" ? mm.toFixed(1) : (mm / MM_PER_IN).toFixed(2));
   const suffix = unit === "mm" ? "mm" : "in";
-  return `${values[0]} × ${values[1]} × ${values[2]} ${suffix}`;
+  return `L ${fmt(width)} × W ${fmt(height)} × T ${fmt(depth)} ${suffix}`;
 }

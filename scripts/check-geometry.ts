@@ -60,6 +60,8 @@ const defaults = {
   holeEnabled: true,
   holeDiameter: 5,
   holeSide: "left" as const,
+  holeStyle: "round" as const,
+  surface: "plain" as const,
   baseThickness: 2.4,
   textThickness: 1.6,
   charms: [] as { id: string; x: number; y: number; size: number }[],
