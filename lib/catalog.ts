@@ -13,10 +13,23 @@ export type Pt3 = { x: number; y: number; z: number };
 export type HousingFace = "cut" | "bottom";
 export type CapFace = "cut" | "top";
 
-export type SurfacePattern = "plain" | "ribs" | "stripes" | "waves" | "diamond" | "dots";
+export type SurfacePattern =
+  | "plain"
+  | "ribs"
+  | "stripes"
+  | "waves"
+  | "diamond"
+  | "dots"
+  | "chevron"
+  | "herringbone"
+  | "hex"
+  | "basket"
+  | "helix";
 export type SurfaceOn = "both" | "housing" | "caps";
 // Bottle case: full cut/bore settings, or decorate a ready-made shell (text/pattern/color only).
 export type CaseEditMode = "full" | "decorate";
+// Built-in bottle-case samples: your template STLs, or the simple rounded block.
+export type CaseSample = "template" | "block";
 
 export type PartCaps = "whole" | "parts";
 
@@ -38,8 +51,26 @@ export const SURFACE_PATTERNS: { value: SurfacePattern; label: string }[] = [
   { value: "ribs", label: "Vertical ribs" },
   { value: "stripes", label: "Horizontal stripes" },
   { value: "waves", label: "Waves" },
+  { value: "chevron", label: "Chevron" },
+  { value: "herringbone", label: "Herringbone" },
   { value: "diamond", label: "Diamond knurl" },
+  { value: "hex", label: "Hex cells" },
+  { value: "basket", label: "Basket weave" },
   { value: "dots", label: "Dots" },
+  { value: "helix", label: "Helix" },
+];
+
+export const CASE_SAMPLES: { value: CaseSample; label: string; hint: string }[] = [
+  {
+    value: "template",
+    label: "Bottle case template",
+    hint: "Ready-made housing + cap with chain ring. Best for text, pattern, and color.",
+  },
+  {
+    value: "block",
+    label: "Rounded block",
+    hint: "Simple demo shell for trying full cut, bore, and lip settings.",
+  },
 ];
 
 export const LOOP_STYLES: { value: LoopStyle; label: string }[] = [
@@ -196,6 +227,13 @@ export type ProductSettings = {
   caseAssembled: boolean;
   // How much of the bottle case is editable after import.
   caseEditMode: CaseEditMode;
+  // Built-in sample: ready-made bottle template, or the simple rounded block.
+  caseSample: CaseSample;
+  // Model orientation in degrees (0–360) around X, Y, and Z. Snap locks to 90° steps.
+  caseRotX: number;
+  caseRotY: number;
+  caseRotZ: number;
+  caseRotSnap: boolean;
   charms: CharmPlacement[];
   charmBase: number;
   tagSize: number;
@@ -314,6 +352,11 @@ const shared = {
   caseTextAcross: 0,
   caseAssembled: false,
   caseEditMode: "full" as CaseEditMode,
+  caseSample: "template" as CaseSample,
+  caseRotX: 0,
+  caseRotY: 0,
+  caseRotZ: 0,
+  caseRotSnap: true,
   charms: [] as CharmPlacement[],
   charmBase: 1.2,
   tagSize: 48,
@@ -547,17 +590,20 @@ export const PRODUCTS: Product[] = [
     slug: "bottle-case",
     title: "Bottle Case",
     summary:
-      "Upload a 3D model for a hollow housing and cap that slide together. Customize the full cut and fittings, or decorate a ready-made shell with text, texture, and color only.",
+      "Start from the bottle-case template or upload your own housing and cap. Customize the full cut and fittings, or decorate with text, pattern, and color only.",
     button: "#ff5a36",
     settings: {
       ...shared,
-      text: "Depth & Dot",
+      text: "Angel",
       fontId: "pacifico",
-      textColor: "#f9a8d4",
+      textColor: "#ffffff",
       baseColor: "#ec4899",
       letterHeight: 12,
       textThickness: 1.2,
       baseThickness: 2,
+      surface: "stripes" as SurfacePattern,
+      caseEditMode: "decorate" as CaseEditMode,
+      caseSample: "template" as CaseSample,
     },
     fields: [
       { type: "case-model", label: "3D model" },

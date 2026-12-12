@@ -32,7 +32,7 @@ import {
   type LogoEdges,
   type LogoTrace,
 } from "@/lib/logo";
-import { importedModel } from "@/lib/model-import";
+import { ensureCaseTemplates, importedModel } from "@/lib/model-import";
 import { buildProduct } from "@/lib/models";
 import { encodeSpotifyBars, fetchSpotifyBars } from "@/lib/spotify-code";
 import { formatSize, fromDisplay, toDisplay, type Unit } from "@/lib/units";
@@ -96,6 +96,7 @@ export function MakerStudio({ slug }: { slug: string }) {
           const font = needsFont ? await fonts.load(current.fontId) : null;
           await Promise.all([...current.charms.map((charm) => charm.id), current.housingLogo].map(ensureCharmArt));
           if (product.slug === "model-clicker" || product.slug === "bottle-case") await ensureManifold();
+          if (product.slug === "bottle-case") await ensureCaseTemplates();
           if (cancel) return;
           const next = buildProduct(product.slug, font, current, "preview");
           if (cancel) {
@@ -133,12 +134,14 @@ export function MakerStudio({ slug }: { slug: string }) {
             ...base,
             ...loaded,
             caseEditMode: loaded.caseEditMode ?? base.caseEditMode ?? "full",
+            caseSample: loaded.caseSample ?? base.caseSample ?? "template",
             caseCapModelId: loaded.caseCapModelId ?? base.caseCapModelId ?? "",
           };
           // Mesh uploads are in-memory only — drop IDs that no longer resolve.
+          // Built-in templates are re-applied by CaseModelField after ensureCaseTemplates().
           if (merged.modelId && !importedModel(merged.modelId)) {
             merged.modelId = "";
-            merged.caseEditMode = "full";
+            if ((merged.caseSample ?? "template") !== "template") merged.caseEditMode = "full";
           }
           if (merged.caseCapModelId && !importedModel(merged.caseCapModelId)) {
             merged.caseCapModelId = "";

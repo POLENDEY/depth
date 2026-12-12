@@ -79,8 +79,12 @@ export function importedModel(id: string) {
 
 // Drop a previous upload from memory. Sample placeholders stay loaded.
 export function releaseImportedModel(id: string) {
-  if (!id || id === CASE_SAMPLE || id === SAMPLE_MODEL) return;
+  if (!id || id === CASE_SAMPLE || id === CASE_TEMPLATE_BODY || id === CASE_TEMPLATE_CAP || id === SAMPLE_MODEL) return;
   models.delete(id);
+}
+
+export function isBuiltInCaseModel(id: string) {
+  return id === CASE_SAMPLE || id === CASE_TEMPLATE_BODY || id === CASE_TEMPLATE_CAP;
 }
 
 export async function importModel(file: File) {
@@ -744,6 +748,8 @@ export function bottomOutline(plan: ClickerPlan) {
 }
 export const SAMPLE_MODEL = "model-sample";
 export const CASE_SAMPLE = "case-sample";
+export const CASE_TEMPLATE_BODY = "case-template-body";
+export const CASE_TEMPLATE_CAP = "case-template-cap";
 
 // A rounded block like a roller-bottle case, shown until a model is uploaded.
 export function ensureCaseSample() {
@@ -768,6 +774,38 @@ export function ensureCaseSample() {
   models.delete(id);
   geometry.dispose();
   flat.dispose();
+}
+
+let caseTemplatesLoading: Promise<void> | null = null;
+
+async function registerCaseTemplate(id: string, name: string, url: string) {
+  if (models.has(id)) return;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not load ${name}.`);
+  const buffer = await response.arrayBuffer();
+  assertStlHasMesh(buffer);
+  const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
+  const geometry = new STLLoader().parse(buffer);
+  const positions = Float32Array.from(geometry.getAttribute("position").array);
+  geometry.dispose();
+  const registered = registerModel(name, positions);
+  models.set(id, models.get(registered)!);
+  models.delete(registered);
+}
+
+// Ready-made bottle housing + cap (shipped under /public/models).
+export function ensureCaseTemplates() {
+  if (models.has(CASE_TEMPLATE_BODY) && models.has(CASE_TEMPLATE_CAP)) return Promise.resolve();
+  caseTemplatesLoading ??= (async () => {
+    await Promise.all([
+      registerCaseTemplate(CASE_TEMPLATE_BODY, "bottle-case-Body", "/models/bottle-case-body.stl"),
+      registerCaseTemplate(CASE_TEMPLATE_CAP, "cap-Body-w-chainring", "/models/bottle-case-cap.stl"),
+    ]);
+  })().catch((error) => {
+    caseTemplatesLoading = null;
+    throw error;
+  });
+  return caseTemplatesLoading;
 }
 
 // A chunky puffy star, shown until a model is uploaded.

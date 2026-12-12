@@ -3,14 +3,20 @@
 import { useEffect, useState } from "react";
 import {
   CASE_EDIT_MODES,
+  CASE_SAMPLES,
   type CaseEditMode,
+  type CaseSample,
   type ProductSettings,
 } from "@/lib/catalog";
 import {
   CASE_SAMPLE,
+  CASE_TEMPLATE_BODY,
+  CASE_TEMPLATE_CAP,
   ensureCaseSample,
+  ensureCaseTemplates,
   importedModel,
   importModel,
+  isBuiltInCaseModel,
   MODEL_FORMATS,
   releaseImportedModel,
 } from "@/lib/model-import";
@@ -22,34 +28,89 @@ type Props = {
   onError: (message: string | null) => void;
 };
 
+function normalizeAngle(degrees: number) {
+  return ((degrees % 360) + 360) % 360;
+}
+
+function snapAngle(degrees: number) {
+  return (Math.round(normalizeAngle(degrees) / 90) * 90) % 360;
+}
+
 export function CaseModelField({ label, settings, patch, onError }: Props) {
   const [importing, setImporting] = useState<"housing" | "cap" | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [templatesReady, setTemplatesReady] = useState(
+    () => Boolean(importedModel(CASE_TEMPLATE_BODY) && importedModel(CASE_TEMPLATE_CAP)),
+  );
   ensureCaseSample();
+  const sample = settings.caseSample ?? "template";
   const housingLoaded = settings.modelId ? importedModel(settings.modelId) : null;
   const capLoaded = settings.caseCapModelId ? importedModel(settings.caseCapModelId) : null;
-  const housingName = housingLoaded?.name ?? (settings.modelId ? "Re-upload housing" : importedModel(CASE_SAMPLE)?.name ?? "Rounded block");
+  const housingName =
+    housingLoaded?.name ??
+    (settings.modelId ? "Re-upload housing" : importedModel(CASE_SAMPLE)?.name ?? "Rounded block");
   const capName = settings.caseCapModelId ? capLoaded?.name ?? "Re-upload cap" : null;
   const decorate = (settings.caseEditMode ?? "full") === "decorate";
   const pendingName = pendingId ? importedModel(pendingId)?.name ?? "3D model" : "";
+  const usingTemplateHousing = settings.modelId === CASE_TEMPLATE_BODY;
+  const usingTemplateCap = !settings.caseCapModelId || settings.caseCapModelId === CASE_TEMPLATE_CAP;
+  const usingDefaultTemplate = usingTemplateHousing && usingTemplateCap;
+  const usingCustomUpload =
+    Boolean(settings.modelId && !isBuiltInCaseModel(settings.modelId)) ||
+    Boolean(settings.caseCapModelId && !isBuiltInCaseModel(settings.caseCapModelId));
+  const modelStatus = usingDefaultTemplate
+    ? {
+        label: "Using your default 3D model",
+        detail: "bottle-case-Body + cap-Body-w-chainring template",
+        active: true,
+      }
+    : usingCustomUpload
+      ? {
+          label: "Not using your default 3D model",
+          detail: "Custom upload is active — switch Sample model back to Bottle case template to restore it",
+          active: false,
+        }
+      : {
+          label: "Not using your default 3D model",
+          detail: "Rounded block sample is active",
+          active: false,
+        };
 
-  // Settings keep model IDs across reloads; mesh bytes do not. Drop stale IDs so upload works.
+  // Load the shipped bottle-case template and restore it when IDs were cleared by a reload.
   useEffect(() => {
-    const staleHousing = Boolean(settings.modelId && !importedModel(settings.modelId));
-    const staleCap = Boolean(settings.caseCapModelId && !importedModel(settings.caseCapModelId));
-    if (!staleHousing && !staleCap) return;
-    patch({
-      ...(staleHousing ? { modelId: "", caseEditMode: "full" as CaseEditMode } : {}),
-      ...(staleCap ? { caseCapModelId: "" } : {}),
-    });
-    onError(
-      staleHousing && staleCap
-        ? "Your housing and cap were cleared after reload — upload them again."
-        : staleHousing
-          ? "Your housing model was cleared after reload — upload it again."
-          : "Your cap model was cleared after reload — upload it again.",
-    );
-  }, [settings.modelId, settings.caseCapModelId, patch, onError]);
+    let cancelled = false;
+    void (async () => {
+      try {
+        await ensureCaseTemplates();
+        if (cancelled) return;
+        setTemplatesReady(true);
+        const nextSample = settings.caseSample ?? "template";
+        const housingMissing = Boolean(settings.modelId && !importedModel(settings.modelId));
+        const capMissing = Boolean(settings.caseCapModelId && !importedModel(settings.caseCapModelId));
+        if (nextSample === "template" && (housingMissing || capMissing || !settings.modelId)) {
+          patch({
+            modelId: CASE_TEMPLATE_BODY,
+            caseCapModelId: CASE_TEMPLATE_CAP,
+            caseSample: "template",
+            caseEditMode: (settings.caseEditMode ?? "decorate") as CaseEditMode,
+          });
+          if (housingMissing || capMissing) onError(null);
+        } else if (nextSample === "block" && (housingMissing || capMissing)) {
+          patch({
+            ...(housingMissing ? { modelId: "", caseEditMode: "full" as CaseEditMode } : {}),
+            ...(capMissing ? { caseCapModelId: "" } : {}),
+          });
+        }
+      } catch (reason) {
+        if (!cancelled) {
+          onError(reason instanceof Error ? reason.message : "Could not load the bottle-case template.");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.modelId, settings.caseCapModelId, settings.caseSample, settings.caseEditMode, patch, onError]);
 
   async function onUpload(file: File, part: "housing" | "cap") {
     setImporting(part);
@@ -58,12 +119,11 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
       if (part === "cap") {
         const previous = settings.caseCapModelId;
         patch({ caseCapModelId: modelId });
-        releaseImportedModel(previous);
+        if (previous && !isBuiltInCaseModel(previous)) releaseImportedModel(previous);
       } else {
         const previous = settings.modelId;
-        // Replace the current housing right away so the sample/old mesh leaves the preview.
-        patch({ modelId, caseEditMode: settings.caseEditMode ?? "full" });
-        releaseImportedModel(previous);
+        patch({ modelId, caseEditMode: settings.caseEditMode ?? "full", caseSample: settings.caseSample ?? "template" });
+        if (previous && !isBuiltInCaseModel(previous)) releaseImportedModel(previous);
         setPendingId(modelId);
       }
       onError(null);
@@ -78,6 +138,42 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
     if (!pendingId) return;
     patch({ caseEditMode: mode });
     setPendingId(null);
+  }
+
+  function chooseSample(next: CaseSample) {
+    if (next === "template") {
+      if (!templatesReady) {
+        void ensureCaseTemplates()
+          .then(() => {
+            setTemplatesReady(true);
+            patch({
+              modelId: CASE_TEMPLATE_BODY,
+              caseCapModelId: CASE_TEMPLATE_CAP,
+              caseSample: "template",
+              caseEditMode: "decorate",
+            });
+            onError(null);
+          })
+          .catch((reason) => {
+            onError(reason instanceof Error ? reason.message : "Could not load the bottle-case template.");
+          });
+        return;
+      }
+      patch({
+        modelId: CASE_TEMPLATE_BODY,
+        caseCapModelId: CASE_TEMPLATE_CAP,
+        caseSample: "template",
+        caseEditMode: "decorate",
+      });
+      onError(null);
+      return;
+    }
+    const previousHousing = settings.modelId;
+    const previousCap = settings.caseCapModelId;
+    patch({ modelId: "", caseCapModelId: "", caseSample: "block", caseEditMode: "full" });
+    if (previousHousing && !isBuiltInCaseModel(previousHousing)) releaseImportedModel(previousHousing);
+    if (previousCap && !isBuiltInCaseModel(previousCap)) releaseImportedModel(previousCap);
+    onError(null);
   }
 
   return (
@@ -106,7 +202,125 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
         }}
       />
 
-      <div className="mt-1 grid gap-2">
+      <label className="mt-2 block text-sm text-zinc-600" htmlFor="bottle-case-sample">
+        Sample model
+        <select
+          id="bottle-case-sample"
+          value={sample}
+          onChange={(event) => chooseSample(event.target.value as CaseSample)}
+          className="mt-1 h-10 w-full rounded-lg border border-[#e6e7ec] bg-[#fafafa] px-2 text-sm text-zinc-700"
+        >
+          {CASE_SAMPLES.map((entry) => (
+            <option key={entry.value} value={entry.value}>
+              {entry.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <span className="mt-1 block text-xs text-zinc-400">
+        {CASE_SAMPLES.find((entry) => entry.value === sample)?.hint}
+        {!templatesReady && sample === "template" ? " Loading template…" : ""}
+      </span>
+
+      <div
+        className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+          modelStatus.active
+            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+            : "border-amber-200 bg-amber-50 text-amber-900"
+        }`}
+        role="status"
+      >
+        <span className="flex items-center gap-2 font-medium">
+          <span
+            className={`inline-block h-2 w-2 shrink-0 rounded-full ${modelStatus.active ? "bg-emerald-500" : "bg-amber-500"}`}
+            aria-hidden
+          />
+          {modelStatus.label}
+        </span>
+        <span className="mt-0.5 block text-[11px] opacity-80">{modelStatus.detail}</span>
+      </div>
+
+      <div className="mt-3 rounded-lg border border-[#e6e7ec] bg-[#fafafa] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-medium text-zinc-700">Model rotation</span>
+          <label className="flex items-center gap-2 text-xs text-zinc-600">
+            <input
+              type="checkbox"
+              checked={settings.caseRotSnap ?? true}
+              onChange={(event) => {
+                const snap = event.target.checked;
+                patch({
+                  caseRotSnap: snap,
+                  ...(snap
+                    ? {
+                        caseRotX: snapAngle(settings.caseRotX ?? 0),
+                        caseRotY: snapAngle(settings.caseRotY ?? 0),
+                        caseRotZ: snapAngle(settings.caseRotZ ?? 0),
+                      }
+                    : {}),
+                });
+              }}
+              className="h-4 w-4 accent-blue-600"
+            />
+            Snap 90°
+          </label>
+        </div>
+        <span className="mt-1 block text-xs text-zinc-400">
+          Rotates housing, cap, pattern, and text together (0–360°). Use this to fix imports on the wrong axis. Snap jumps to 0 / 90 / 180 / 270.
+        </span>
+        {(["X", "Y", "Z"] as const).map((axis) => {
+          const key = axis === "X" ? "caseRotX" : axis === "Y" ? "caseRotY" : "caseRotZ";
+          const value = normalizeAngle(settings[key] ?? 0);
+          const snapOn = settings.caseRotSnap ?? true;
+          return (
+            <div key={axis} className="mt-3">
+              <div className="mb-1 flex items-center justify-between gap-2 text-xs text-zinc-600">
+                <label htmlFor={`bottle-case-rot-${axis.toLowerCase()}`}>Rotate {axis}</label>
+                <span className="tabular-nums text-zinc-500">{Math.round(value)}°</span>
+              </div>
+              <input
+                id={`bottle-case-rot-${axis.toLowerCase()}`}
+                type="range"
+                min={0}
+                max={360}
+                step={snapOn ? 90 : 1}
+                value={value}
+                onChange={(event) => {
+                  const next = Number(event.target.value);
+                  if (!Number.isFinite(next)) return;
+                  patch({ [key]: snapOn ? snapAngle(next) : normalizeAngle(next) });
+                }}
+                className="h-2 w-full cursor-pointer accent-blue-600"
+              />
+              <div className="mt-1 flex flex-wrap gap-1">
+                {[0, 90, 180, 270].map((angle) => (
+                  <button
+                    key={angle}
+                    type="button"
+                    onClick={() => patch({ [key]: angle })}
+                    className={`h-7 rounded-md border px-2 text-[11px] tabular-nums ${
+                      Math.round(value) === angle
+                        ? "border-blue-500 bg-blue-50 text-blue-700"
+                        : "border-[#e6e7ec] bg-white text-zinc-600 hover:bg-zinc-50"
+                    }`}
+                  >
+                    {angle}°
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => patch({ caseRotX: 0, caseRotY: 0, caseRotZ: 0 })}
+          className="mt-3 h-8 w-full rounded-lg border border-[#e6e7ec] bg-white text-xs text-zinc-700 hover:bg-zinc-50"
+        >
+          Reset rotation
+        </button>
+      </div>
+
+      <div className="mt-3 grid gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <label
             htmlFor="bottle-case-housing-file"
@@ -117,14 +331,10 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
           <span className="min-w-0 truncate text-xs text-zinc-500" title={housingName}>
             {settings.modelId ? housingName : `Sample: ${housingName}`}
           </span>
-          {settings.modelId ? (
+          {settings.modelId && !isBuiltInCaseModel(settings.modelId) ? (
             <button
               type="button"
-              onClick={() => {
-                const previous = settings.modelId;
-                patch({ modelId: "", caseEditMode: "full" });
-                releaseImportedModel(previous);
-              }}
+              onClick={() => chooseSample(sample)}
               className="h-8 shrink-0 rounded-lg border border-[#e6e7ec] bg-white px-3 text-xs text-zinc-700 hover:bg-zinc-50"
             >
               Use sample
@@ -139,15 +349,15 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
             {importing === "cap" ? "Reading…" : "Upload cap"}
           </label>
           <span className="min-w-0 truncate text-xs text-zinc-500" title={capName ?? "Same as housing"}>
-            {capName ?? "Optional — same shape as housing if empty"}
+            {capName ?? (sample === "template" ? "Template cap" : "Optional — same shape as housing if empty")}
           </span>
-          {settings.caseCapModelId ? (
+          {settings.caseCapModelId && !isBuiltInCaseModel(settings.caseCapModelId) ? (
             <button
               type="button"
               onClick={() => {
                 const previous = settings.caseCapModelId;
-                patch({ caseCapModelId: "" });
-                releaseImportedModel(previous);
+                patch({ caseCapModelId: sample === "template" ? CASE_TEMPLATE_CAP : "" });
+                if (previous && !isBuiltInCaseModel(previous)) releaseImportedModel(previous);
               }}
               className="h-8 shrink-0 rounded-lg border border-[#e6e7ec] bg-white px-3 text-xs text-zinc-700 hover:bg-zinc-50"
             >
@@ -178,7 +388,7 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
 
       <span className="mt-2 block text-xs text-zinc-400">
         {decorate
-          ? "STL, OBJ, GLB, glTF, or 3MF solid meshes (not sketches). Your upload is the case — case texture and raised text apply on it. Upload a cap separately if you need one."
+          ? "STL, OBJ, GLB, glTF, or 3MF solid meshes (not sketches). Your upload or the bottle-case template is the case — case texture and raised text apply on it."
           : `STL, OBJ, GLB, glTF, or 3MF solid meshes, standing upright. Your upload is the case shape. Optional cap upload stacks on the housing. Housing height and cap height add up to the closed case: now ${settings.caseHousingHeight} + ${settings.caseCapHeight} = ${settings.caseHousingHeight + settings.caseCapHeight} mm. Set Lip height to 0 for flat, flush faces.`}
       </span>
 
