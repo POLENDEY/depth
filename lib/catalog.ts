@@ -599,7 +599,7 @@ export const PRODUCTS: Product[] = [
       textColor: "#ffffff",
       baseColor: "#ec4899",
       letterHeight: 12,
-      textThickness: 1.2,
+      textThickness: 1.9,
       baseThickness: 2,
       surface: "stripes" as SurfacePattern,
       caseEditMode: "decorate" as CaseEditMode,
