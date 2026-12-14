@@ -1061,6 +1061,133 @@ function meshWallOutline(mesh: Solid, z: number): Pt[] | null {
   return polygonArea(best) < 0 ? best.reverse() : best;
 }
 
+type MeasuredHole = { diameter: number; at: [number, number, number]; axis: "x" | "y" | "z" };
+
+function ringCentroid(points: Pt[]) {
+  let x = 0;
+  let y = 0;
+  for (const point of points) {
+    x += point.x;
+    y += point.y;
+  }
+  const count = Math.max(1, points.length);
+  return { x: x / count, y: y / count };
+}
+
+function ringMeanRadius(points: Pt[], center: { x: number; y: number }) {
+  let sum = 0;
+  for (const point of points) sum += Math.hypot(point.x - center.x, point.y - center.y);
+  return sum / Math.max(1, points.length);
+}
+
+function isRoughlyCircular(points: Pt[], center: { x: number; y: number }, radius: number) {
+  if (!(radius >= 1.2) || points.length < 8) return false;
+  let maxDev = 0;
+  for (const point of points) {
+    maxDev = Math.max(maxDev, Math.abs(Math.hypot(point.x - center.x, point.y - center.y) - radius));
+  }
+  return maxDev <= Math.max(0.6, radius * 0.22);
+}
+
+// Interior circular openings on a horizontal slice (bottle bore, push hole, etc.).
+function measureZHoles(mesh: Solid, z: number): MeasuredHole[] {
+  const section = mesh.slice(z);
+  if (section.isEmpty()) {
+    section.delete();
+    return [];
+  }
+  const rings = section.toPolygons() as [number, number][][];
+  section.delete();
+  const parsed = rings
+    .filter((ring) => ring.length >= 8)
+    .map((ring) => {
+      const points = ring.map(([x, y]) => ({ x, y }));
+      const center = ringCentroid(points);
+      const radius = ringMeanRadius(points, center);
+      return { points, area: Math.abs(polygonArea(points)), center, radius };
+    })
+    .sort((a, b) => b.area - a.area);
+  if (parsed.length < 2) return [];
+  const outer = parsed[0];
+  const holes: MeasuredHole[] = [];
+  for (const ring of parsed.slice(1)) {
+    if (!isRoughlyCircular(ring.points, ring.center, ring.radius)) continue;
+    if (ring.radius >= outer.radius * 0.95) continue;
+    holes.push({
+      diameter: ring.radius * 2,
+      at: [ring.center.x, ring.center.y, z],
+      axis: "z",
+    });
+  }
+  return holes;
+}
+
+function dedupeMeasuredHoles(holes: MeasuredHole[]) {
+  const kept: MeasuredHole[] = [];
+  for (const hole of holes) {
+    const twin = kept.find(
+      (other) =>
+        other.axis === hole.axis &&
+        Math.abs(other.diameter - hole.diameter) <= Math.max(1, hole.diameter * 0.12) &&
+        Math.hypot(other.at[0] - hole.at[0], other.at[1] - hole.at[1], other.at[2] - hole.at[2]) <= 3,
+    );
+    if (!twin) {
+      kept.push(hole);
+      continue;
+    }
+    // Prefer the larger reading when two samples of the same opening disagree slightly.
+    if (hole.diameter > twin.diameter) {
+      twin.diameter = hole.diameter;
+      twin.at = hole.at;
+    }
+  }
+  return kept;
+}
+
+// Openings for Dimensions On: Z bores plus side holes (e.g. chainring) after tipping the mesh.
+function measureCaseHoles(keep: <T extends { delete(): void }>(item: T) => T, mesh: Solid): MeasuredHole[] {
+  const box = mesh.boundingBox();
+  const height = box.max[2] - box.min[2];
+  if (!(height > 2)) return [];
+  const levels = [
+    box.min[2] + Math.min(2.5, height * 0.12),
+    box.min[2] + height * 0.35,
+    box.min[2] + height * 0.5,
+    box.min[2] + height * 0.65,
+    box.max[2] - Math.min(2.5, height * 0.12),
+  ];
+  const found: MeasuredHole[] = [];
+  for (const z of levels) {
+    if (z <= box.min[2] + 0.2 || z >= box.max[2] - 0.2) continue;
+    found.push(...measureZHoles(mesh, z));
+  }
+
+  // Tip so a front-to-back hole becomes a Z opening, then map centres back.
+  const tipY = keep(mesh.rotate([90, 0, 0]));
+  const tipYBox = tipY.boundingBox();
+  const tipYMid = (tipYBox.min[2] + tipYBox.max[2]) / 2;
+  for (const hole of measureZHoles(tipY, tipYMid)) {
+    found.push({
+      diameter: hole.diameter,
+      at: [hole.at[0], hole.at[2], -hole.at[1]],
+      axis: "y",
+    });
+  }
+
+  const tipX = keep(mesh.rotate([0, 90, 0]));
+  const tipXBox = tipX.boundingBox();
+  const tipXMid = (tipXBox.min[2] + tipXBox.max[2]) / 2;
+  for (const hole of measureZHoles(tipX, tipXMid)) {
+    found.push({
+      diameter: hole.diameter,
+      at: [-hole.at[2], hole.at[1], hole.at[0]],
+      axis: "x",
+    });
+  }
+
+  return dedupeMeasuredHoles(found);
+}
+
 // Raised pattern on the outside of an imported mesh only: side walls get the jacket, top/bottom
 // borders stay flat, and nothing is added into the cavity or wall thickness.
 // `rims.top` clears the thin top wall/border (important for caps); `rims.bottom` the floor edge.
@@ -2969,13 +3096,19 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
   // Mesh data lives only in memory — persisted IDs from a prior session may be gone.
   const wantedHousing = settings.modelId?.trim() || "";
   const housingMissing = Boolean(wantedHousing && !importedModel(wantedHousing));
-  const id = housingMissing || !wantedHousing ? CASE_SAMPLE : wantedHousing;
-  const model = importedModel(id);
-  if (!model) throw new Error("That 3D model is no longer loaded. Upload it again.");
   const wantedCap = settings.caseCapModelId?.trim() || "";
   const capMissing = Boolean(wantedCap && !importedModel(wantedCap));
   const capId = capMissing ? "" : wantedCap;
   const capModel = capId ? importedModel(capId) : null;
+  // Prefer housing; if housing was deleted, fall back to cap so decorate can still preview.
+  const id =
+    !housingMissing && wantedHousing
+      ? wantedHousing
+      : capModel
+        ? capId
+        : CASE_SAMPLE;
+  const model = importedModel(id);
+  if (!model) throw new Error("That 3D model is no longer loaded. Upload it again.");
   const { CrossSection, Manifold } = manifoldKernel();
   const preview = quality === "preview";
   const fine = preview ? 48 : 96;
@@ -3031,7 +3164,9 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
   };
   try {
     const uploaded = Boolean(wantedHousing && !housingMissing);
-    const decorate = (settings.caseEditMode ?? "full") === "decorate" && uploaded;
+    const hasCapUpload = Boolean(capModel);
+    const decorate =
+      (settings.caseEditMode ?? "full") === "decorate" && (uploaded || hasCapUpload) && id !== CASE_SAMPLE;
 
     // Decorate mode: show only what was uploaded — no auto-cut cap, lip, or bore.
     // Wall texture and raised text are applied onto the mesh.
@@ -3039,13 +3174,17 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       // Restore file millimeters (import normalizes the footprint to EXTENT for the clicker).
       // Pattern + text are baked while upright, then the finished assembly is rotated together
       // so stripes and letters stay fixed on the model (not remapped in world space).
-      const housingScale = model.mmScale || 1;
-      const housingMesh = keep(modelSolid(id, model.positions, preview).scale(housingScale));
+      // Cap-only (housing deleted): preview the cap as the main part.
+      const primary = uploaded
+        ? { id, model, label: "Your housing model" as const }
+        : { id: capId, model: capModel!, label: "Your cap model" as const };
+      const housingScale = primary.model.mmScale || 1;
+      const housingMesh = keep(modelSolid(primary.id, primary.model.positions, preview).scale(housingScale));
       const housingExtent = housingMesh.boundingBox();
-      noteRepair("Your housing model", model.repair, housingScale);
+      noteRepair(primary.label, primary.model.repair, housingScale);
       let housingSolid = keep(housingMesh.translate(0, 0, -housingExtent.min[2]));
       let capSolid: Solid | null = null;
-      if (capModel) {
+      if (uploaded && capModel) {
         const capScale = capModel.mmScale || 1;
         const capMesh = keep(modelSolid(capId, capModel.positions, preview).scale(capScale));
         const capExtent = capMesh.boundingBox();
@@ -3187,11 +3326,14 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
       const plain = (part: Solid) => plainGeometry(solidPositions(part));
       const parts: THREE.BufferGeometry[] = [plain(housingSolid)];
       let flipFrom: number | null = null;
+      const holes: MeasuredHole[] = measureCaseHoles(keep, housingSolid);
       if (capSolid) {
         const capBox = capSolid.boundingBox();
         const assembled = preview && settings.caseAssembled;
+        const capHoles = measureCaseHoles(keep, capSolid);
         if (assembled) {
           parts.push(plain(capSolid));
+          holes.push(...capHoles);
         } else {
           // Explode sideways while keeping the shared rotation and baked pattern/text.
           const gap = 8;
@@ -3199,6 +3341,12 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
           const capY = (housingBox.min[1] + housingBox.max[1]) / 2 - (capBox.min[1] + capBox.max[1]) / 2;
           const capZ = -capBox.min[2];
           parts.push(plain(capSolid).translate(capX, capY, capZ));
+          for (const hole of capHoles) {
+            holes.push({
+              ...hole,
+              at: [hole.at[0] + capX, hole.at[1] + capY, hole.at[2] + capZ],
+            });
+          }
           flipFrom = housingBox.max[0] + 4;
         }
       }
@@ -3213,7 +3361,7 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
               empty.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
               return empty;
             })();
-      const built = pack(textGeom, base, problems);
+      const built = pack(textGeom, base, problems, undefined, dedupeMeasuredHoles(holes));
       const moved = built.base.boundingBox!.min.x - startX;
       built.textDrag = {
         shift: textShift,

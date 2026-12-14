@@ -58,10 +58,12 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
   const usingCustomUpload =
     Boolean(settings.modelId && !isBuiltInCaseModel(settings.modelId)) ||
     Boolean(settings.caseCapModelId && !isBuiltInCaseModel(settings.caseCapModelId));
+  const hasHousing = Boolean(settings.modelId);
+  const hasCap = Boolean(settings.caseCapModelId);
   const modelStatus = usingDefaultTemplate
     ? {
         label: "Using your default 3D model",
-        detail: "bottle-case-Body + cap-Body-w-chainring template",
+        detail: "New-bottle-case-Body + takip-Body template",
         active: true,
       }
     : usingCustomUpload
@@ -70,13 +72,48 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
           detail: "Custom upload is active — switch Sample model back to Bottle case template to restore it",
           active: false,
         }
-      : {
-          label: "Not using your default 3D model",
-          detail: "Rounded block sample is active",
-          active: false,
-        };
+      : hasHousing || hasCap
+        ? {
+            label: "Partially using a 3D model",
+            detail: [hasHousing ? "Housing loaded" : "Housing deleted", hasCap ? "cap loaded" : "cap deleted"].join(
+              " · ",
+            ),
+            active: false,
+          }
+        : {
+            label: "Not using your default 3D model",
+            detail: "Rounded block sample is active",
+            active: false,
+          };
 
-  // Load the shipped bottle-case template and restore it when IDs were cleared by a reload.
+  function deleteHousing() {
+    const previous = settings.modelId;
+    if (!previous) return;
+    const keepCap = Boolean(settings.caseCapModelId);
+    patch({
+      modelId: "",
+      caseSample: keepCap ? (settings.caseSample ?? "template") : "block",
+      caseEditMode: keepCap ? "decorate" : "full",
+    });
+    if (!isBuiltInCaseModel(previous)) releaseImportedModel(previous);
+    onError(null);
+  }
+
+  function deleteCap() {
+    const previous = settings.caseCapModelId;
+    if (!previous) return;
+    const keepHousing = Boolean(settings.modelId);
+    patch({
+      caseCapModelId: "",
+      caseSample: keepHousing ? (settings.caseSample ?? "template") : "block",
+      caseEditMode: keepHousing ? (settings.caseEditMode ?? "decorate") : "full",
+    });
+    if (!isBuiltInCaseModel(previous)) releaseImportedModel(previous);
+    onError(null);
+  }
+
+  // Load the shipped bottle-case template. Install defaults only when both parts are empty
+  // (first open). Do not undo an intentional Delete housing / Delete cap.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -87,19 +124,32 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
         const nextSample = settings.caseSample ?? "template";
         const housingMissing = Boolean(settings.modelId && !importedModel(settings.modelId));
         const capMissing = Boolean(settings.caseCapModelId && !importedModel(settings.caseCapModelId));
-        if (nextSample === "template" && (housingMissing || capMissing || !settings.modelId)) {
+        if (nextSample === "template" && !settings.modelId && !settings.caseCapModelId) {
           patch({
             modelId: CASE_TEMPLATE_BODY,
             caseCapModelId: CASE_TEMPLATE_CAP,
             caseSample: "template",
             caseEditMode: (settings.caseEditMode ?? "decorate") as CaseEditMode,
           });
-          if (housingMissing || capMissing) onError(null);
-        } else if (nextSample === "block" && (housingMissing || capMissing)) {
-          patch({
-            ...(housingMissing ? { modelId: "", caseEditMode: "full" as CaseEditMode } : {}),
-            ...(capMissing ? { caseCapModelId: "" } : {}),
-          });
+          return;
+        }
+        if (housingMissing || capMissing) {
+          const fixes: Partial<ProductSettings> = {};
+          if (housingMissing && settings.modelId && !isBuiltInCaseModel(settings.modelId)) fixes.modelId = "";
+          if (capMissing && settings.caseCapModelId && !isBuiltInCaseModel(settings.caseCapModelId)) {
+            fixes.caseCapModelId = "";
+          }
+          if (nextSample === "block") {
+            if (housingMissing) {
+              fixes.modelId = "";
+              fixes.caseEditMode = "full";
+            }
+            if (capMissing) fixes.caseCapModelId = "";
+          }
+          if (Object.keys(fixes).length) {
+            patch(fixes);
+            onError(null);
+          }
         }
       } catch (reason) {
         if (!cancelled) {
@@ -329,15 +379,15 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
             {importing === "housing" ? "Reading…" : "Upload housing"}
           </label>
           <span className="min-w-0 truncate text-xs text-zinc-500" title={housingName}>
-            {settings.modelId ? housingName : `Sample: ${housingName}`}
+            {settings.modelId ? housingName : "No housing"}
           </span>
-          {settings.modelId && !isBuiltInCaseModel(settings.modelId) ? (
+          {settings.modelId ? (
             <button
               type="button"
-              onClick={() => chooseSample(sample)}
-              className="h-8 shrink-0 rounded-lg border border-[#e6e7ec] bg-white px-3 text-xs text-zinc-700 hover:bg-zinc-50"
+              onClick={deleteHousing}
+              className="h-8 shrink-0 rounded-lg border border-red-200 bg-white px-3 text-xs text-red-700 hover:bg-red-50"
             >
-              Use sample
+              Delete housing
             </button>
           ) : null}
         </div>
@@ -348,20 +398,16 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
           >
             {importing === "cap" ? "Reading…" : "Upload cap"}
           </label>
-          <span className="min-w-0 truncate text-xs text-zinc-500" title={capName ?? "Same as housing"}>
-            {capName ?? (sample === "template" ? "Template cap" : "Optional — same shape as housing if empty")}
+          <span className="min-w-0 truncate text-xs text-zinc-500" title={capName ?? "No cap"}>
+            {capName ?? "No cap"}
           </span>
-          {settings.caseCapModelId && !isBuiltInCaseModel(settings.caseCapModelId) ? (
+          {settings.caseCapModelId ? (
             <button
               type="button"
-              onClick={() => {
-                const previous = settings.caseCapModelId;
-                patch({ caseCapModelId: sample === "template" ? CASE_TEMPLATE_CAP : "" });
-                if (previous && !isBuiltInCaseModel(previous)) releaseImportedModel(previous);
-              }}
-              className="h-8 shrink-0 rounded-lg border border-[#e6e7ec] bg-white px-3 text-xs text-zinc-700 hover:bg-zinc-50"
+              onClick={deleteCap}
+              className="h-8 shrink-0 rounded-lg border border-red-200 bg-white px-3 text-xs text-red-700 hover:bg-red-50"
             >
-              Clear cap
+              Delete cap
             </button>
           ) : null}
         </div>

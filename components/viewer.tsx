@@ -1224,11 +1224,12 @@ function clearDimensions(group: THREE.Group) {
 }
 
 function addDimensions(group: THREE.Group, model: KeychainModel) {
-  const bounds = new THREE.Box3().setFromBufferAttribute(
-    model.base.getAttribute("position") as THREE.BufferAttribute,
-  ).union(
-    new THREE.Box3().setFromBufferAttribute(model.text.getAttribute("position") as THREE.BufferAttribute),
-  );
+  const bounds = new THREE.Box3();
+  const basePos = model.base.getAttribute("position") as THREE.BufferAttribute | null;
+  const textPos = model.text.getAttribute("position") as THREE.BufferAttribute | null;
+  if (basePos && basePos.count > 0) bounds.union(new THREE.Box3().setFromBufferAttribute(basePos));
+  if (textPos && textPos.count > 0) bounds.union(new THREE.Box3().setFromBufferAttribute(textPos));
+  if (bounds.isEmpty()) return;
   const min = bounds.min;
   const max = bounds.max;
   const length = max.x - min.x;

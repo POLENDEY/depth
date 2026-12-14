@@ -795,11 +795,17 @@ async function registerCaseTemplate(id: string, name: string, url: string) {
 
 // Ready-made bottle housing + cap (shipped under /public/models).
 export function ensureCaseTemplates() {
-  if (models.has(CASE_TEMPLATE_BODY) && models.has(CASE_TEMPLATE_CAP)) return Promise.resolve();
+  const body = models.get(CASE_TEMPLATE_BODY);
+  const cap = models.get(CASE_TEMPLATE_CAP);
+  if (body?.name === "New-bottle-case-Body" && cap?.name === "takip-Body") return Promise.resolve();
+  // Drop stale in-memory templates when the shipped defaults change.
+  models.delete(CASE_TEMPLATE_BODY);
+  models.delete(CASE_TEMPLATE_CAP);
+  caseTemplatesLoading = null;
   caseTemplatesLoading ??= (async () => {
     await Promise.all([
-      registerCaseTemplate(CASE_TEMPLATE_BODY, "bottle-case-Body", "/models/bottle-case-body.stl"),
-      registerCaseTemplate(CASE_TEMPLATE_CAP, "cap-Body-w-chainring", "/models/bottle-case-cap.stl"),
+      registerCaseTemplate(CASE_TEMPLATE_BODY, "New-bottle-case-Body", "/models/bottle-case-body.stl"),
+      registerCaseTemplate(CASE_TEMPLATE_CAP, "takip-Body", "/models/bottle-case-cap.stl"),
     ]);
   })().catch((error) => {
     caseTemplatesLoading = null;
