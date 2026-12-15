@@ -858,7 +858,11 @@ const smoothstep = (from: number, to: number, value: number) => {
 // `z` (mm). Periods along the wall are snapped so the pattern closes without a seam.
 function patternHeight(pattern: SurfacePattern, s: number, z: number, around: number) {
   const snap = (period: number) => around / Math.max(1, Math.round(around / period));
-  const crest = (u: number) => smoothstep(0.35, 0.65, 0.5 + 0.5 * Math.cos(2 * Math.PI * u));
+  // Narrow crest so ribs read sharp instead of soft / blocky after lofting.
+  const crest = (u: number) => {
+    const wave = 0.5 + 0.5 * Math.cos(2 * Math.PI * u);
+    return Math.pow(smoothstep(0.42, 0.58, wave), 1.15);
+  };
   const tent = (u: number) => 1 - 2 * Math.abs(u - Math.round(u));
   switch (pattern) {
     case "ribs":
@@ -919,7 +923,7 @@ function sampleOutline(outline: Pt[], spacing: number): Samples {
     return Math.hypot(next.x - point.x, next.y - point.y);
   });
   const around = lengths.reduce((sum, length) => sum + length, 0);
-  const count = Math.max(48, Math.ceil(around / spacing));
+  const count = Math.max(96, Math.ceil(around / spacing));
   const points: Pt[] = [];
   let edge = 0;
   let start = 0;
@@ -1225,13 +1229,13 @@ function coatWithWallPattern(
   if (!wall || wall.length < 3) return mesh;
 
   const outline = wall.map((point) => [point.x, point.y] as [number, number]);
-  // Dense rings + outline samples so waves/ribs look smooth in preview and print (not blocky).
-  const verticalStep = preview ? 0.38 : 0.26;
-  const outlineStep = preview ? 0.32 : 0.22;
+  // Dense rings + outline samples so diagonal/curved ribs stay sharp (not stair-stepped).
+  const verticalStep = preview ? 0.16 : 0.1;
+  const outlineStep = preview ? 0.14 : 0.09;
   // Match the UI copy: about 0.6 mm raised ribs wrapping the walls.
-  const relief = 0.55;
-  const base = 0.1;
-  const grain = 1.5;
+  const relief = 0.58;
+  const base = 0.08;
+  const grain = 1.35;
   const frontY = Math.min(...wall.map((point) => point.y));
   const samples = sampleOutline(
     wall.map((point) => ({ x: point.x, y: point.y })),
@@ -3473,9 +3477,9 @@ function bottleCase(font: Font | null, settings: ProductSettings, quality: MeshQ
         // Raised pattern on the sample's four walls. Bottom, cut and top stay flat.
         const low = modelBox.min[2];
         const high = modelBox.max[2];
-        const spacing = preview ? 0.9 : 0.5;
+        const spacing = preview ? 0.18 : 0.11;
         const relief = 0.6;
-        const grain = 1.5;
+        const grain = 1.35;
         const to = settings.surfaceOn === "housing" ? cut : high;
         const from = settings.surfaceOn === "caps" ? cut : low;
         const textShiftEarly = clamp(settings.caseTextShift, -120, 120);
