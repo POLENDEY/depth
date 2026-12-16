@@ -63,7 +63,7 @@ export function CaseModelField({ label, settings, patch, onError }: Props) {
   const modelStatus = usingDefaultTemplate
     ? {
         label: "Using your default 3D model",
-        detail: "bottle-case + cap template",
+        detail: "bottle-case + takip template",
         active: true,
       }
     : usingCustomUpload

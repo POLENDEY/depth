@@ -797,7 +797,7 @@ async function registerCaseTemplate(id: string, name: string, url: string) {
 export function ensureCaseTemplates() {
   const body = models.get(CASE_TEMPLATE_BODY);
   const cap = models.get(CASE_TEMPLATE_CAP);
-  if (body?.name === "bottle-case" && cap?.name === "cap") return Promise.resolve();
+  if (body?.name === "bottle-case" && cap?.name === "takip") return Promise.resolve();
   // Drop stale in-memory templates when the shipped defaults change.
   models.delete(CASE_TEMPLATE_BODY);
   models.delete(CASE_TEMPLATE_CAP);
@@ -805,7 +805,7 @@ export function ensureCaseTemplates() {
   caseTemplatesLoading ??= (async () => {
     await Promise.all([
       registerCaseTemplate(CASE_TEMPLATE_BODY, "bottle-case", "/models/bottle-case-body.stl"),
-      registerCaseTemplate(CASE_TEMPLATE_CAP, "cap", "/models/bottle-case-cap.stl"),
+      registerCaseTemplate(CASE_TEMPLATE_CAP, "takip", "/models/bottle-case-cap.stl"),
     ]);
   })().catch((error) => {
     caseTemplatesLoading = null;
