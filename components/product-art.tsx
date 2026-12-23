@@ -9,6 +9,7 @@ export function ProductArt({ slug }: { slug: string }) {
   if (slug === "flexi-keychain") return <FlexiArt />;
   if (slug === "clicker-keychain") return <ClickerArt />;
   if (slug === "model-clicker") return <ModelClickerArt />;
+  if (slug === "katinko-case") return <KatinkoCaseArt />;
   if (slug === "bottle-case") return <BottleCaseArt />;
   if (slug === "pen-holder") return <PenArt />;
   if (slug === "picture-frame") return <FrameArt />;
@@ -78,6 +79,25 @@ function FlexiArt() {
           </g>
         );
       })}
+    </Scene>
+  );
+}
+
+function KatinkoCaseArt() {
+  return (
+    <Scene id="katinko-case" from="#f6efe4" to="#e8d3b8">
+      <circle cx="160" cy="142" r="78" fill="#c4a484" />
+      <circle cx="160" cy="142" r="68" fill="none" stroke="#b08968" strokeWidth="5" />
+      <rect x="122" y="22" width="76" height="42" rx="14" fill="#b08968" />
+      <rect x="144" y="32" width="32" height="18" rx="6" fill="#c4a484" />
+      <circle cx="160" cy="18" r="9" fill="none" stroke="#b08968" strokeWidth="4" />
+      <rect x="144" y="212" width="32" height="16" rx="6" fill="#b08968" />
+      <text x="160" y="132" textAnchor="middle" fill="#f3e0b5" fontFamily="Luckiest Guy, sans-serif" fontSize="32">
+        MESHE
+      </text>
+      <text x="160" y="168" textAnchor="middle" fill="#f3e0b5" fontFamily="Luckiest Guy, sans-serif" fontSize="32">
+        KETZ
+      </text>
     </Scene>
   );
 }

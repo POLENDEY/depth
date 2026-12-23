@@ -97,6 +97,22 @@ function housingPose(time: number, assembly: ModelAssembly, housing: THREE.Objec
 // along the cut's direction.
 const NO_TURN = new THREE.Quaternion();
 function capPose(time: number, assembly: ModelAssembly, cap: THREE.Object3D) {
+  if (assembly.hinge && assembly.pivot) {
+    const ease = (value: number) => {
+      const t = Math.min(1, Math.max(0, value));
+      return t * t * (3 - 2 * t);
+    };
+    const cycle = time % 3.4;
+    let open = 0;
+    if (cycle < 1.3) open = ease(cycle / 1.3);
+    else if (cycle < 1.7) open = 1;
+    else if (cycle < 3) open = 1 - ease((cycle - 1.7) / 1.3);
+    const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), assembly.hinge.open * open);
+    const pivot = new THREE.Vector3(assembly.pivot.x, assembly.pivot.y, assembly.pivot.z);
+    cap.quaternion.copy(turn);
+    cap.position.copy(pivot).sub(pivot.clone().applyQuaternion(turn));
+    return;
+  }
   const { offset, press } = assembly;
   const axis = assembly.axis ?? { x: 0, y: 0, z: 1 };
   const above = { x: offset.x + axis.x * 14, y: offset.y + axis.y * 14, z: offset.z + axis.z * 14 };
@@ -448,10 +464,23 @@ export function Viewer({
       modelRoot.rotation.set(-Math.PI / 2, 0, 0);
       modelRoot.position.set(0, 0, 0);
       modelRoot.updateWorldMatrix(true, true);
-      const shown = () =>
-        editing.on && cutEditor.hasSource
-          ? new THREE.Box3().setFromObject(cutEditor.sourceMesh)
-          : new THREE.Box3().setFromObject(baseMesh).union(new THREE.Box3().setFromObject(textMesh));
+      const shown = () => {
+        if (editing.on && cutEditor.hasSource) return new THREE.Box3().setFromObject(cutEditor.sourceMesh);
+        const root = fit.assembly ? fitGroup : null;
+        const box = new THREE.Box3();
+        const visit = (object: THREE.Object3D) => {
+          const mesh = object as THREE.Mesh;
+          if (mesh.isMesh && (mesh.geometry.getAttribute("position")?.count ?? 0) > 0) {
+            box.union(new THREE.Box3().setFromObject(mesh));
+          }
+        };
+        if (root) root.traverse(visit);
+        else {
+          visit(baseMesh);
+          visit(textMesh);
+        }
+        return box;
+      };
       const raw = shown();
       if (raw.isEmpty()) return;
       modelRoot.position.y -= raw.min.y;
@@ -461,6 +490,8 @@ export function Viewer({
       const size = placed.getSize(new THREE.Vector3());
       // The cut's disc reaches past the model's corners, so the editor frames all of it.
       if (editing.on && cutEditor.hasSource) size.setScalar(size.length() * 0.95);
+      // A flip lid swings above the closed case, so Play keeps extra room in frame.
+      if (fit.assembly?.hinge) size.multiplyScalar(1.08);
       const radius = Math.max(size.x, size.y, size.z) * 0.62 || 20;
       if (!userMoved) {
         const verticalFov = (camera.fov * Math.PI) / 180;
@@ -1037,10 +1068,21 @@ export function Viewer({
       api.capGroup.quaternion.identity();
       api.housingGroup.position.set(0, 0, 0);
       api.housingGroup.quaternion.identity();
+    } else if (assembly) {
+      housingPose(0, assembly, api.housingGroup);
+      capPose(0, assembly, api.capGroup);
     }
     api.fitGroup.visible = animating;
     api.textMesh.visible = !animating && !editing && model !== null;
     api.baseMesh.visible = !animating && !editing && model !== null;
+    if (animating && assembly?.hinge) {
+      // Frame the swung-open lid, then put the cap back at the start of the loop.
+      capPose(1.5, assembly, api.capGroup);
+      api.frame(true);
+      capPose(0, assembly, api.capGroup);
+    } else {
+      api.frame(Boolean(animating && !wasAnimating));
+    }
   }, [animating, assembly, model, editing]);
 
   // The cut editor swaps the parts for the uncut model with the cut through it.
@@ -1119,8 +1161,20 @@ export function Viewer({
           <button
             type="button"
             aria-pressed={animating}
-            aria-label={animating ? "Pause the fit animation" : "Play the fit animation"}
-            title={animating ? "Pause: back on the bed" : "Play: put the cap on the housing and click it"}
+            aria-label={
+              animating
+                ? "Pause the animation"
+                : assembly?.hinge
+                  ? "Play open and close"
+                  : "Play the fit animation"
+            }
+            title={
+              animating
+                ? "Pause: back on the bed"
+                : assembly?.hinge
+                  ? "Play: open and close the lid"
+                  : "Play: put the cap on the housing and click it"
+            }
             onClick={() => setPlaying((current) => !current)}
             className={`${TOOL} bg-white/90 text-zinc-600 hover:bg-white`}
           >

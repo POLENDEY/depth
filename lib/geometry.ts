@@ -136,6 +136,8 @@ export type ModelAssembly = {
     offset: { x: number; y: number; z: number };
     lift: number;
   };
+  // Flip-top hinge: lid starts closed and loops open/closed around `pivot` on X.
+  hinge?: { open: number };
   press: number;
 };
 

@@ -13,6 +13,7 @@ import { ensureManifold } from "@/lib/manifold";
 import { partsMode } from "@/lib/clicker-layout";
 import {
   CASE_GEOMETRY_KEYS,
+  CASE_HOLE_STYLES,
   LOOP_STYLES,
   productBySlug,
   SURFACE_PATTERNS,
@@ -95,7 +96,9 @@ export function MakerStudio({ slug }: { slug: string }) {
         try {
           const font = needsFont ? await fonts.load(current.fontId) : null;
           await Promise.all([...current.charms.map((charm) => charm.id), current.housingLogo].map(ensureCharmArt));
-          if (product.slug === "model-clicker" || product.slug === "bottle-case") await ensureManifold();
+          if (product.slug === "model-clicker" || product.slug === "bottle-case" || product.slug === "katinko-case") {
+            await ensureManifold();
+          }
           if (product.slug === "bottle-case") await ensureCaseTemplates();
           if (cancel) return;
           const next = buildProduct(product.slug, font, current, "preview");
@@ -137,6 +140,15 @@ export function MakerStudio({ slug }: { slug: string }) {
             caseSample: loaded.caseSample ?? base.caseSample ?? "template",
             caseCapModelId: loaded.caseCapModelId ?? base.caseCapModelId ?? "",
           };
+          if (slug === "katinko-case") {
+            if (!merged.text.trim() || /^your name$/i.test(merged.text.trim())) merged.text = product.settings.text;
+            if (merged.letterHeight === 11 || merged.letterHeight === 14) merged.letterHeight = product.settings.letterHeight;
+            if (merged.textThickness === 1.8) merged.textThickness = product.settings.textThickness;
+            if (merged.innerHeight === 16) merged.innerHeight = product.settings.innerHeight;
+            if (merged.textColor === "#f6e7c1") merged.textColor = product.settings.textColor;
+            if (!merged.caseHole) merged.caseHole = product.settings.caseHole;
+            if (!merged.surface) merged.surface = product.settings.surface;
+          }
           // Mesh uploads are in-memory only — drop IDs that no longer resolve.
           // Built-in templates are re-applied by CaseModelField after ensureCaseTemplates().
           if (merged.modelId && !importedModel(merged.modelId)) {
@@ -245,7 +257,9 @@ export function MakerStudio({ slug }: { slug: string }) {
     try {
       const font = needsFont ? await fonts.load(current.fontId) : null;
       await Promise.all([...current.charms.map((charm) => charm.id), current.housingLogo].map(ensureCharmArt));
-      if (active.slug === "model-clicker" || active.slug === "bottle-case") await ensureManifold();
+      if (active.slug === "model-clicker" || active.slug === "bottle-case" || active.slug === "katinko-case") {
+        await ensureManifold();
+      }
       const printModel = buildProduct(active.slug, font, current, "print");
       try {
         const file = await exportKeychain(
@@ -446,6 +460,42 @@ export function MakerStudio({ slug }: { slug: string }) {
         <p className="mb-3 text-xs text-zinc-400">
           Settings save automatically to local SQLite and survive a refresh or restart.
         </p>
+        {slug === "katinko-case" ? (
+          <label className="mb-3 flex items-center justify-between gap-2 text-sm text-zinc-600">
+            <span>Preview closed</span>
+            <input
+              type="checkbox"
+              checked={settings.caseAssembled}
+              onChange={(event) => patch({ caseAssembled: event.target.checked })}
+              className="h-4 w-4 accent-blue-600"
+            />
+          </label>
+        ) : null}
+        {slug === "katinko-case" ? (
+          <p className="mb-3 text-xs text-zinc-400">
+            Closed shows the snap latch locked. Uncheck to flip the lid open, or press Play to animate open and close. Two words stack like MESHE KETZ.
+          </p>
+        ) : null}
+        {slug === "katinko-case" ? (
+          <label className="mb-3 block text-sm text-zinc-600" htmlFor={`${slug}-case-hole`}>
+            Keychain hole
+            <select
+              id={`${slug}-case-hole`}
+              value={settings.caseHole ?? "ring"}
+              onChange={(event) => patch({ caseHole: event.target.value as ProductSettings["caseHole"] })}
+              className="mt-1 h-10 w-full rounded-lg border border-[#e6e7ec] bg-[#fafafa] px-2 text-sm"
+            >
+              {CASE_HOLE_STYLES.map((style) => (
+                <option key={style.value} value={style.value}>
+                  {style.label}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-zinc-400">
+              Round ring, slide slot, oval, teardrop, heart, double hole, or D-ring. The hole runs vertically through the tab so a bead chain can drop through. Size follows Keyring hole.
+            </span>
+          </label>
+        ) : null}
         {product.fields.map((field) => {
           if (field.type === "spotify") {
             return (
@@ -555,7 +605,7 @@ export function MakerStudio({ slug }: { slug: string }) {
                       </option>
                     ))}
                   </select>
-                  {settings.surface !== "plain" && (
+                  {settings.surface !== "plain" && slug !== "katinko-case" && (
                     <select
                       aria-label="Pattern on"
                       value={settings.surfaceOn}
@@ -570,9 +620,11 @@ export function MakerStudio({ slug }: { slug: string }) {
                 </div>
                 {settings.surface !== "plain" && (
                   <span className="mt-1 block text-xs text-zinc-400">
-                    {slug === "bottle-case"
-                      ? "Raised 0.6 mm on the case walls as one continuous pattern, so housing and cap line up when closed. The bottom, the cut and the top stay flat."
-                      : "Raised on the housing sides, engraved around the keycaps so they still slide freely."}
+                    {slug === "katinko-case"
+                      ? "Raised on the round case wall. The lid top, name, hinge, and latch stay smooth."
+                      : slug === "bottle-case"
+                        ? "Raised 0.6 mm on the case walls as one continuous pattern, so housing and cap line up when closed. The bottom, the cut and the top stay flat."
+                        : "Raised on the housing sides, engraved around the keycaps so they still slide freely."}
                   </span>
                 )}
               </div>

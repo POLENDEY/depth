@@ -181,6 +181,10 @@ async function main() {
     if (built.text.getAttribute("position").count < 12 || built.base.getAttribute("position").count < 12) {
       throw new Error(`${product.slug} mesh is empty`);
     }
+    if (product.slug === "katinko-case") {
+      if (!built.assembly?.hinge || !built.assembly.pivot) throw new Error("Katinko case is missing the open/close hinge.");
+      if (built.assembly.cap.base.getAttribute("position").count < 12) throw new Error("Katinko lid mesh is empty");
+    }
     console.log(
       product.slug,
       built.width.toFixed(1),
@@ -191,6 +195,12 @@ async function main() {
     );
     built.text.dispose();
     built.base.dispose();
+    if (built.assembly) {
+      for (const part of [built.assembly.housing, built.assembly.cap]) {
+        part.text.dispose();
+        part.base.dispose();
+      }
+    }
   }
 
   assertArticulatedHingeRound();

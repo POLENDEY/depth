@@ -74,6 +74,8 @@ export function buildProduct(
       return clickerKeychain(requiredFont(font), settings, quality);
     case "model-clicker":
       return modelClicker(settings, quality);
+    case "katinko-case":
+      return katinkoCase(requiredFont(font), settings, quality);
     case "bottle-case":
       return bottleCase(font, settings, quality);
     case "pen-holder":
@@ -909,6 +911,53 @@ function patternHeight(pattern: SurfacePattern, s: number, z: number, around: nu
     }
     case "helix":
       return crest((z * 0.65 + s) / snap(5.2));
+    case "flutes":
+      return crest(s / snap(4.6));
+    case "scales": {
+      const period = snap(3.6);
+      const rowPitch = 2.5;
+      const row = Math.floor(z / rowPitch);
+      const shift = row % 2 ? period / 2 : 0;
+      const localS = ((((s - shift) % period) + period) % period) - period / 2;
+      const localZ = z - row * rowPitch;
+      const d = Math.hypot(localS / (period * 0.5), (localZ - 0.35) / (rowPitch * 0.92));
+      return d >= 1 ? 0 : smoothstep(1, 0.28, d);
+    }
+    case "circles": {
+      const period = snap(4.2);
+      const row = Math.round(z / 3.6);
+      const shift = row % 2 ? period / 2 : 0;
+      const column = Math.round((s - shift) / period) * period + shift;
+      const d = Math.hypot(s - column, z - row * 3.6);
+      return smoothstep(1.55, 1.15, Math.abs(d - 1.15));
+    }
+    case "brick": {
+      const period = snap(5.2);
+      const rowH = 2.3;
+      const row = Math.floor(z / rowH);
+      const shift = row % 2 ? period / 2 : 0;
+      const localS = ((((s - shift) % period) + period) % period) / period;
+      const localZ = (z - row * rowH) / rowH;
+      const edge = Math.min(localS, 1 - localS, localZ, 1 - localZ);
+      return smoothstep(0.04, 0.12, edge);
+    }
+    case "crosshatch": {
+      const period = snap(2.6);
+      return Math.max(crest((s + z) / period), crest((s - z) / period)) * 0.92;
+    }
+    case "scallop": {
+      const period = snap(4.4);
+      const wave = 0.5 + 0.5 * Math.cos((2 * Math.PI * s) / period);
+      return crest((z + wave * 1.3) / 2.3);
+    }
+    case "triangle": {
+      const period = snap(4.2);
+      const row = Math.floor(z / 3.2);
+      const localS = ((((s % period) + period) % period) / period);
+      const localZ = (z - row * 3.2) / 3.2;
+      const inside = localZ > Math.abs(localS - 0.5) * 1.7 && localZ < 0.92;
+      return inside ? smoothstep(0, 0.18, Math.min(localZ - Math.abs(localS - 0.5) * 1.7, 0.92 - localZ)) : 0;
+    }
     default:
       return 0;
   }
@@ -3085,6 +3134,458 @@ function boundsOf(glyphs: GlyphLayout[]) {
 
 function turnUpright(geometry: THREE.BufferGeometry) {
   geometry.rotateX(Math.PI / 2);
+}
+
+function splitCaseName(raw: string) {
+  const text = raw.normalize("NFC").trim().replace(/\s+/g, " ");
+  if (!text) throw new Error("Type a name to generate this model.");
+  const words = text.split(" ");
+  if (words.length === 1) return [text];
+  if (words.length === 2) return words;
+  const mid = Math.ceil(words.length / 2);
+  return [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
+}
+
+function emptyGeometry() {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
+  return geometry;
+}
+
+function geometryBox(parts: THREE.BufferGeometry[]) {
+  const box = new THREE.Box3();
+  for (const part of parts) {
+    part.computeBoundingBox();
+    if (part.boundingBox && Number.isFinite(part.boundingBox.min.x)) box.union(part.boundingBox);
+  }
+  return box;
+}
+
+// Round Katinko tin case: flip lid, print-in-place hinge head, snap latch, chain hole, raised name.
+function katinkoCase(font: Font, settings: ProductSettings, quality: MeshQuality): KeychainModel {
+  const { CrossSection, Manifold } = manifoldKernel();
+  const preview = quality === "preview";
+  const segs = preview ? 48 : 96;
+  const tinR = clamp(settings.innerDiameter, 40, 70) / 2;
+  const tinH = clamp(settings.innerHeight, 10, 28);
+  const wall = clamp(settings.caseWall, 1.8, 4);
+  const gap = clamp(settings.fitGap, 0.2, 0.6);
+  const holeR = clamp(settings.holeDiameter, 3, 8) / 2;
+  const outerR = tinR + wall;
+  const floor = Math.max(1.6, wall * 0.75);
+  const bodyH = floor + tinH + 0.4;
+  const lidT = 2.5;
+  const rimH = 1.45;
+  const rimW = 2.15;
+  const lipH = 2.2;
+  const temps: { delete(): void }[] = [];
+  const keep = <T extends { delete(): void }>(item: T) => {
+    temps.push(item);
+    return item;
+  };
+  const zCyl = (h: number, r: number, x: number, y: number, z: number) =>
+    keep(Manifold.cylinder(h, r, r, segs, false).translate(x, y, z));
+  const xCyl = (len: number, r: number, x: number, y: number, z: number) =>
+    keep(keep(Manifold.cylinder(len, r, r, segs, true).rotate([0, 90, 0])).translate(x, y, z));
+  const plate = (w: number, d: number, h: number, r: number, x: number, y: number, z: number) => {
+    const rr = Math.min(r, w / 2 - 0.15, d / 2 - 0.15);
+    const a = keep(Manifold.cube([Math.max(0.4, w - 2 * rr), d, h], true));
+    const b = keep(Manifold.cube([w, Math.max(0.4, d - 2 * rr), h], true));
+    const corners = (
+      [
+        [w / 2 - rr, d / 2 - rr],
+        [w / 2 - rr, -d / 2 + rr],
+        [-w / 2 + rr, d / 2 - rr],
+        [-w / 2 + rr, -d / 2 + rr],
+      ] as const
+    ).map(([cx, cy]) => keep(Manifold.cylinder(h, rr, rr, segs, true).translate(cx, cy, 0)));
+    return keep(keep(Manifold.union([a, b, ...corners])).translate(x, y, z + h / 2));
+  };
+
+  try {
+    const well = keep(zCyl(bodyH, outerR, 0, 0, 0).subtract(zCyl(tinH + 1.2, tinR, 0, 0, floor)));
+    const lip = keep(
+      zCyl(lipH, tinR - gap, 0, 0, bodyH - lipH).subtract(
+        zCyl(lipH + 0.2, Math.max(4, tinR - gap - wall), 0, 0, bodyH - lipH - 0.1),
+      ),
+    );
+    const rim = keep(
+      zCyl(rimH, outerR - 0.15, 0, 0, bodyH + lidT - FUSE).subtract(
+        zCyl(rimH + 0.3, Math.max(6, outerR - rimW), 0, 0, bodyH + lidT - FUSE - 0.1),
+      ),
+    );
+    let body: Solid = well;
+    if (settings.surface && settings.surface !== "plain") {
+      body = coatWithWallPattern(keep, body, settings.surface, preview, null, { from: 1.3, to: bodyH - 1.1 }, { top: 1.2, bottom: 1.3 });
+    }
+    let lid: Solid = keep(Manifold.union([zCyl(lidT, outerR, 0, 0, bodyH), lip, rim]));
+
+    // Print-in-place hinge. The head grows out of the wall and stays below the lid.
+    // Body ears and the lid knuckle share one diameter and one pin, so the end caps sit on the bar.
+    const hingeR = 3.2;
+    const knuckleR = hingeR;
+    const pinR = 1.1;
+    const pinHole = pinR + 0.36;
+    const earW = 4.7;
+    const knuckleW = 9.4;
+    const axialGap = 0.5;
+    const hingeSpan = knuckleW + earW * 2 + axialGap * 2;
+    const hingeY = outerR + hingeR + 1.55;
+    const hingeZ = bodyH + lidT + 0.7;
+    const leftEarX = -(knuckleW / 2 + axialGap + earW / 2);
+    const rightEarX = -leftEarX;
+    const clear = 0.45;
+    const headW = hingeSpan + 1.2;
+    const headFront = outerR - 4.4;
+    const headBack = hingeY + hingeR + 0.25;
+    const headTop = bodyH - clear;
+    const head = plate(headW, headBack - headFront, headTop, 2.4, 0, (headFront + headBack) / 2, 0);
+    const postBottom = headTop - 1.3;
+    const earPost = (x: number) =>
+      plate(earW - 0.15, hingeR * 2 - 0.4, hingeZ + 0.15 - postBottom, 1.05, x, hingeY, postBottom);
+    body = keep(
+      Manifold.union([
+        body,
+        head,
+        earPost(leftEarX),
+        earPost(rightEarX),
+        xCyl(earW, hingeR, leftEarX, hingeY, hingeZ),
+        xCyl(earW, hingeR, rightEarX, hingeY, hingeZ),
+      ]),
+    );
+
+    // Lid leaf stays above the head and rises into the center knuckle.
+    const leafW = knuckleW - 0.7;
+    const leafFront = outerR - 3.8;
+    const leafBack = hingeY + 0.35;
+    const leafBottom = bodyH;
+    const leafTop = hingeZ + 0.55;
+    const knuckle = xCyl(knuckleW, knuckleR, 0, hingeY, hingeZ);
+    const lidLeaf = plate(leafW, leafBack - leafFront, leafTop - leafBottom, 1.05, 0, (leafFront + leafBack) / 2, leafBottom);
+    lid = keep(Manifold.union([lid, knuckle, lidLeaf]));
+
+    // Flat chain tab behind the hinge. The hole runs straight down so a bead chain can drop through.
+    const flangeT = 0.95;
+    const flangeGap = 0.32;
+    const flangeR = hingeR - 0.28;
+    const holeStyle = settings.caseHole ?? "ring";
+    const loopT = 3.2;
+    const holeClear = 1.7;
+    const chainBottom = Math.min(headTop - loopT - 0.6, Math.max(7.2, bodyH * 0.42));
+    const poly = (points: [number, number][]) => keep(new CrossSection([points], "EvenOdd"));
+    const circle = (radius: number, x = 0, y = 0) => keep(CrossSection.circle(radius, segs).translate([x, y]));
+    const stadium = (halfW: number, radius: number) => {
+      const left = circle(radius, -halfW, 0);
+      const right = circle(radius, halfW, 0);
+      const mid = keep(new CrossSection([[[ -halfW, -radius ], [ halfW, -radius ], [ halfW, radius ], [ -halfW, radius ]]], "EvenOdd"));
+      return keep(CrossSection.union([left, right, mid]));
+    };
+    const fitHeart = (radius: number) => {
+      const raw = heartRaw(segs);
+      const xs = raw.map((point) => point.x);
+      const ys = raw.map((point) => point.y);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+      const scale = (radius * 2) / span;
+      // Point the heart out the back of the case once the tab lies flat.
+      return raw.map((point) => [(point.x - cx) * scale, -(point.y - cy) * scale] as [number, number]);
+    };
+    let loopSection: ReturnType<typeof poly>;
+    let holeCut: ReturnType<typeof poly>;
+    let loopReach = holeR + 2.6;
+    const holeMarks: { x: number; y: number }[] = [{ x: 0, y: 0 }];
+    if (holeStyle === "slot") {
+      const outer = stadium(holeR + 1.5, holeR + 2.3);
+      const slot = stadium(holeR + 0.7, holeR);
+      loopSection = keep(outer.subtract(slot));
+      holeCut = slot;
+      loopReach = holeR + 2.3;
+    } else if (holeStyle === "oval") {
+      const outer = keep(circle(holeR + 2.5).scale([1.35, 0.92]));
+      const inner = keep(circle(holeR).scale([1.45, 1]));
+      loopSection = keep(outer.subtract(inner));
+      holeCut = inner;
+      loopReach = holeR + 2.5;
+    } else if (holeStyle === "teardrop") {
+      const outer = keep(
+        CrossSection.union([
+          circle(holeR + 2.5, 0, 0.4),
+          poly([
+            [-(holeR + 1.1), 0.2],
+            [holeR + 1.1, 0.2],
+            [0, holeR + 4.4],
+          ]),
+        ]),
+      );
+      holeCut = circle(holeR, 0, 0.2);
+      loopSection = keep(outer.subtract(holeCut));
+      loopReach = holeR + 3.2;
+      holeMarks[0] = { x: 0, y: 0.2 };
+    } else if (holeStyle === "heart") {
+      const outer = poly(fitHeart(holeR + 3.4));
+      holeCut = circle(holeR, 0, 0.4);
+      loopSection = keep(outer.subtract(holeCut));
+      loopReach = holeR + 3.4;
+      holeMarks[0] = { x: 0, y: 0.4 };
+    } else if (holeStyle === "double") {
+      const gap = holeR + 1.7;
+      const outer = stadium(gap, holeR + 2.35);
+      const leftHole = circle(holeR, -gap, 0);
+      const rightHole = circle(holeR, gap, 0);
+      loopSection = keep(outer.subtract(leftHole).subtract(rightHole));
+      holeCut = keep(CrossSection.union([leftHole, rightHole]));
+      loopReach = holeR + 2.35;
+      holeMarks[0] = { x: -gap, y: 0 };
+      holeMarks.push({ x: gap, y: 0 });
+    } else if (holeStyle === "d-ring") {
+      const outer = keep(
+        CrossSection.union([
+          circle(holeR + 2.5, 0, 0.3),
+          poly([
+            [-(holeR + 2.5), -(holeR + 1.6)],
+            [holeR + 2.5, -(holeR + 1.6)],
+            [holeR + 2.5, 0.3],
+            [-(holeR + 2.5), 0.3],
+          ]),
+        ]),
+      );
+      holeCut = circle(holeR, 0, 0.15);
+      loopSection = keep(outer.subtract(holeCut));
+      loopReach = holeR + 2.6;
+      holeMarks[0] = { x: 0, y: 0.15 };
+    } else {
+      holeCut = circle(holeR);
+      loopSection = keep(circle(holeR + 2.55).subtract(holeCut));
+      loopReach = holeR + 2.55;
+    }
+    const holeBox = holeCut.bounds();
+    const loopBox = loopSection.bounds();
+    const shiftY = headBack + holeClear - holeBox.min[1];
+    const chainFront = loopBox.min[1] + shiftY;
+    const loopZ = chainBottom + loopT / 2;
+    const loop = keep(loopSection.extrude(loopT).translate(0, shiftY, chainBottom));
+    const neckBack = Math.min(chainFront + 1.4, headBack + holeClear - 0.35);
+    const neckFront = headBack - 1.1;
+    const loopNeck = plate(
+      Math.min(headW - 3.2, Math.max(7.2, loopReach * 0.95)),
+      Math.max(2.2, neckBack - neckFront),
+      loopT,
+      0.9,
+      0,
+      (neckFront + neckBack) / 2,
+      chainBottom,
+    );
+    // Gusset holds the raised tab and stays in front of the hole, so the chain path stays open.
+    const gussetBack = headBack + holeClear - 0.45;
+    const loopGusset = plate(
+      Math.min(headW - 4.4, Math.max(6.4, loopReach * 0.8)),
+      Math.max(1.6, gussetBack - (headBack - 0.4)),
+      chainBottom + 0.4,
+      0.7,
+      0,
+      (headBack - 0.4 + gussetBack) / 2,
+      0,
+    );
+    body = keep(Manifold.union([body, loop, loopNeck, loopGusset]));
+    // Recut straight down after the tab is joined so nothing plugs the opening.
+    const holeSolid = keep(holeCut.extrude(loopT + 8).translate(0, shiftY, chainBottom - 4));
+    body = keep(body.subtract(holeSolid));
+
+    // Bore the pin path only after every hinge solid is joined.
+    const pinBore = xCyl(hingeSpan + 1.2, pinHole, 0, hingeY, hingeZ);
+    body = keep(body.subtract(pinBore));
+    lid = keep(lid.subtract(xCyl(knuckleW + 1.4, pinHole, 0, hingeY, hingeZ)));
+
+    const earOuter = hingeSpan / 2;
+    const flangeX = earOuter + flangeGap + flangeT / 2;
+    const pin = keep(
+      Manifold.union([
+        xCyl(hingeSpan + flangeGap * 2 + flangeT * 2, pinR, 0, hingeY, hingeZ),
+        xCyl(flangeT, flangeR, -flangeX, hingeY, hingeZ),
+        xCyl(flangeT, flangeR, flangeX, hingeY, hingeZ),
+      ]),
+    );
+
+    // Front catch overlaps the wall. The snap groove opens on the outer face.
+    const catchW = 11.2;
+    const catchD = 4.6;
+    const catchOverlap = 2.3;
+    const catchBack = -outerR + catchOverlap;
+    const catchFront = catchBack - catchD;
+    const catchY = (catchFront + catchBack) / 2;
+    const catchBottom = Math.max(1.2, bodyH - 8.4);
+    const catchTop = bodyH - 0.15;
+    const catchBlock = plate(catchW, catchD, catchTop - catchBottom, 1.35, 0, catchY, catchBottom);
+    const grooveH = 1.25;
+    const grooveD = 1.55;
+    const grooveZ = catchBottom + 2.15;
+    const groove = keep(
+      Manifold.cube([catchW - 3.6, grooveD + 0.4, grooveH], true).translate(
+        0,
+        catchFront + grooveD / 2 - 0.15,
+        grooveZ,
+      ),
+    );
+    body = keep(keep(Manifold.union([body, catchBlock])).subtract(groove));
+    // Keep the tin well open after the hinge head and catch are joined on.
+    body = keep(body.subtract(zCyl(tinH + 1.2, tinR, 0, 0, floor)));
+
+    // Lid tab overlaps the lid, drops in front of the catch, and hooks into the groove.
+    const tabW = 8.8;
+    const tabGap = 0.38;
+    const tabBack = -outerR + 2.4;
+    const tabFront = catchFront - tabGap - 1.55;
+    const tabBottom = grooveZ - 1.55;
+    const tabArm = plate(tabW, tabBack - tabFront, lidT + 0.2, 1.0, 0, (tabFront + tabBack) / 2, bodyH);
+    const tabDrop = plate(tabW, 1.55, bodyH + lidT - tabBottom, 0.65, 0, tabFront + 0.78, tabBottom);
+    const hookFront = tabFront + 0.55;
+    const hookBack = catchFront + grooveD - 0.28;
+    const hook = keep(
+      Manifold.cube([tabW - 3.2, Math.max(1.2, hookBack - hookFront), 0.95], true).translate(
+        0,
+        (hookFront + hookBack) / 2,
+        grooveZ,
+      ),
+    );
+    lid = keep(Manifold.union([lid, tabArm, tabDrop, hook]));
+
+    // Two-line name filling the lid: first word toward the hinge, second toward the latch.
+    const lines = splitCaseName(settings.text);
+    const letterH = clamp(settings.letterHeight, 6, 22);
+    const layouts = lines.map((line) => layoutText(font, line.toUpperCase(), letterH, quality, { maxChars: 18 }));
+    const warnings = layouts.flatMap((layout) => layout.warnings);
+    const lineBoxes = layouts.map((layout) => {
+      const glyphs = layout.glyphs;
+      return {
+        minX: Math.min(...glyphs.map((glyph) => glyph.minX)),
+        maxX: Math.max(...glyphs.map((glyph) => glyph.maxX)),
+        minY: Math.min(...glyphs.map((glyph) => glyph.minY)),
+        maxY: Math.max(...glyphs.map((glyph) => glyph.maxY)),
+        shapes: layout.shapes,
+      };
+    });
+    const lineGap = letterH * 0.16;
+    const totalH =
+      lineBoxes.reduce((sum, box) => sum + (box.maxY - box.minY), 0) + lineGap * Math.max(0, lineBoxes.length - 1);
+    const maxW = Math.max(...lineBoxes.map((box) => box.maxX - box.minX));
+    const innerR = Math.max(10, outerR - rimW - 1.15);
+    const fill = Math.min((innerR * 1.78) / Math.max(0.1, maxW), (innerR * 1.72) / Math.max(0.1, totalH));
+    let fit = fill * clamp(letterH / 16, 0.78, 1.15);
+    const nameFits = (scale: number) => {
+      let cursor = (totalH * scale) / 2;
+      for (const box of lineBoxes) {
+        const h = (box.maxY - box.minY) * scale;
+        const y = cursor - h / 2;
+        const hw = ((box.maxX - box.minX) * scale) / 2;
+        const hh = h / 2;
+        for (const x of [-hw, hw]) {
+          for (const yy of [y - hh, y + hh]) {
+            if (x * x + yy * yy > innerR * innerR) return false;
+          }
+        }
+        cursor -= h + lineGap * scale;
+      }
+      return true;
+    };
+    if (!nameFits(fit)) {
+      let lo = 0.15;
+      let hi = fit;
+      for (let i = 0; i < 18; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (nameFits(mid)) lo = mid;
+        else hi = mid;
+      }
+      fit = lo;
+    }
+    if (fit * Math.max(maxW, totalH) < 8) warnings.push("The name was shrunk to fit the lid. Make the tin bigger.");
+    const textDepth = clamp(settings.textThickness, 0.8, 3);
+    let cursorY = (totalH * fit) / 2;
+    const textParts: THREE.BufferGeometry[] = [];
+    for (const box of lineBoxes) {
+      const h = (box.maxY - box.minY) * fit;
+      const geom = extrudeShapes(box.shapes, textDepth + FUSE, preview ? 8 : 14);
+      geom.translate(-(box.minX + box.maxX) / 2, -(box.minY + box.maxY) / 2, 0);
+      geom.scale(fit, fit, 1);
+      geom.translate(0, cursorY - h / 2, bodyH + lidT - FUSE);
+      textParts.push(geom);
+      cursorY -= h + lineGap * fit;
+    }
+    const textClosed = textParts.length === 1 ? textParts[0] : fuse(textParts);
+
+    const hingeSolid = (solid: Solid, angle: number) =>
+      keep(keep(keep(solid.translate(0, -hingeY, -hingeZ)).rotate([angle, 0, 0])).translate(0, hingeY, hingeZ));
+    const hingeMesh = (geom: THREE.BufferGeometry, angle: number) => {
+      geom.translate(0, -hingeY, -hingeZ);
+      geom.rotateX((angle * Math.PI) / 180);
+      geom.translate(0, hingeY, hingeZ);
+    };
+
+    const closed = preview && settings.caseAssembled;
+    let lidShown = lid;
+    const text = textClosed.clone();
+    if (!closed) {
+      const angle = preview ? -118 : -180;
+      lidShown = hingeSolid(lid, angle);
+      hingeMesh(text, angle);
+    }
+
+    if (lidShown.isEmpty() || body.isEmpty()) throw new Error("Could not build that Katinko case. Try another tin size.");
+
+    const base = fuse([
+      plainGeometry(solidPositions(body)),
+      plainGeometry(solidPositions(lidShown)),
+      plainGeometry(solidPositions(pin)),
+    ]);
+    const holes: NonNullable<KeychainModel["holes"]> = [
+      ...holeMarks.map((mark) => ({
+        diameter: holeR * 2,
+        at: [mark.x, shiftY + mark.y, loopZ] as [number, number, number],
+        axis: "z" as const,
+      })),
+      { diameter: tinR * 2, at: [0, 0, floor + 0.4], axis: "z" },
+    ];
+    warnings.push(
+      closed
+        ? "Preview is closed and latched. Uncheck Preview closed to see the lid flip open, or press Play to open and close it."
+        : preview
+          ? "Lid is flipped open on the hinge. The snap tab locks it shut."
+          : "Print with the lid open 180° so the hinge pin stays captured. Snap the latch to lock it closed. Drop a ball chain down through the top hole.",
+    );
+    warnings.push(
+      `Holds a tin about ${(tinR * 2).toFixed(1)} mm wide and ${tinH.toFixed(1)} mm tall. Print flat with no supports; the name is on the lid.`,
+    );
+
+    let assembly: KeychainModel["assembly"];
+    if (preview) {
+      const housing = {
+        text: emptyGeometry(),
+        base: fuse([plainGeometry(solidPositions(body)), plainGeometry(solidPositions(pin))]),
+      };
+      const cap = { text: textClosed, base: plainGeometry(solidPositions(lid)) };
+      const box = geometryBox([housing.base, cap.base, cap.text]);
+      const cx = (box.min.x + box.max.x) / 2;
+      const cy = (box.min.y + box.max.y) / 2;
+      const cz = box.min.z;
+      for (const part of [housing.text, housing.base, cap.text, cap.base]) part.translate(-cx, -cy, -cz);
+      assembly = {
+        housing,
+        cap,
+        offset: { x: 0, y: 0, z: 0 },
+        pivot: { x: -cx, y: hingeY - cy, z: hingeZ - cz },
+        hinge: { open: (-118 * Math.PI) / 180 },
+        press: 0,
+      };
+    } else {
+      textClosed.dispose();
+    }
+
+    const built = pack(text, base, warnings, undefined, holes);
+    if (assembly) built.assembly = assembly;
+    return built;
+  } finally {
+    for (const item of temps) item.delete();
+  }
 }
 
 // Thinnest floor and ceiling wall left around a case's bores (mm).

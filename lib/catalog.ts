@@ -24,7 +24,15 @@ export type SurfacePattern =
   | "herringbone"
   | "hex"
   | "basket"
-  | "helix";
+  | "helix"
+  | "flutes"
+  | "scales"
+  | "circles"
+  | "brick"
+  | "crosshatch"
+  | "scallop"
+  | "triangle";
+export type CaseHoleStyle = "ring" | "slot" | "oval" | "teardrop" | "heart" | "double" | "d-ring";
 export type SurfaceOn = "both" | "housing" | "caps";
 // Bottle case: full cut/bore settings, or decorate a ready-made shell (text/pattern/color only).
 export type CaseEditMode = "full" | "decorate";
@@ -58,6 +66,23 @@ export const SURFACE_PATTERNS: { value: SurfacePattern; label: string }[] = [
   { value: "basket", label: "Basket weave" },
   { value: "dots", label: "Dots" },
   { value: "helix", label: "Helix" },
+  { value: "flutes", label: "Wide flutes" },
+  { value: "scales", label: "Scales" },
+  { value: "circles", label: "Circles" },
+  { value: "brick", label: "Brick" },
+  { value: "crosshatch", label: "Crosshatch" },
+  { value: "scallop", label: "Scallops" },
+  { value: "triangle", label: "Triangles" },
+];
+
+export const CASE_HOLE_STYLES: { value: CaseHoleStyle; label: string }[] = [
+  { value: "ring", label: "Round ring" },
+  { value: "slot", label: "Slide slot" },
+  { value: "oval", label: "Oval loop" },
+  { value: "teardrop", label: "Teardrop" },
+  { value: "heart", label: "Heart" },
+  { value: "double", label: "Double hole" },
+  { value: "d-ring", label: "D-ring" },
 ];
 
 export const CASE_SAMPLES: { value: CaseSample; label: string; hint: string }[] = [
@@ -148,6 +173,8 @@ export type ProductSettings = {
   innerHeight: number;
   maxLength: number;
   holeDiameter: number;
+  // Katinko case keychain loop shape.
+  caseHole: CaseHoleStyle;
   spotifyBars: string;
   backText: string;
   relief: Relief;
@@ -300,6 +327,7 @@ const shared = {
   innerHeight: 90,
   maxLength: 120,
   holeDiameter: 5,
+  caseHole: "ring" as CaseHoleStyle,
   spotifyBars: "",
   backText: "",
   relief: "embossed" as Relief,
@@ -584,6 +612,44 @@ export const PRODUCTS: Product[] = [
       { type: "loop-style", label: "Keyring hole" },
       { type: "number", key: "holeDiameter", label: "Ring hole", min: 3, max: 6, step: 0.5 },
       { type: "colors", text: "Object", base: "Borders" },
+    ],
+  },
+  {
+    slug: "katinko-case",
+    title: "Katinko Case",
+    summary:
+      "A round flip-top case for a Katinko tin. Two-line name on the lid like MESHE KETZ, hinge head with a chain hole, and a snap latch.",
+    button: "#d4a574",
+    settings: {
+      ...shared,
+      text: "MESHE KETZ",
+      fontId: "luckiest-guy",
+      textColor: "#f3e0b5",
+      baseColor: "#c4a484",
+      letterHeight: 16,
+      textThickness: 2.1,
+      baseThickness: 2.4,
+      innerDiameter: 52,
+      innerHeight: 15,
+      holeDiameter: 5,
+      caseHole: "ring",
+      caseWall: 2.4,
+      fitGap: 0.3,
+      caseAssembled: true,
+      surface: "plain",
+    },
+    fields: [
+      { type: "text", label: "Name", maxChars: 18 },
+      { type: "font" },
+      { type: "number", key: "letterHeight", label: "Letter height", min: 6, max: 22, step: 0.5 },
+      { type: "number", key: "textThickness", label: "Text thickness", min: 0.8, max: 3, step: 0.1 },
+      { type: "number", key: "innerDiameter", label: "Tin diameter", min: 40, max: 70, step: 0.5 },
+      { type: "number", key: "innerHeight", label: "Tin height", min: 10, max: 28, step: 0.5 },
+      { type: "number", key: "caseWall", label: "Wall thickness", min: 1.8, max: 4, step: 0.1 },
+      { type: "surface", label: "Case texture" },
+      { type: "number", key: "holeDiameter", label: "Keyring hole", min: 3, max: 8, step: 0.5 },
+      { type: "number", key: "fitGap", label: "Fit gap", min: 0.2, max: 0.6, step: 0.05 },
+      { type: "colors", text: "Name", base: "Case" },
     ],
   },
   {
