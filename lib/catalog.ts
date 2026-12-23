@@ -33,6 +33,7 @@ export type SurfacePattern =
   | "scallop"
   | "triangle";
 export type CaseHoleStyle = "ring" | "slot" | "oval" | "teardrop" | "heart" | "double" | "d-ring";
+export type NumberStyle = "classic" | "no-foot" | "italic" | "pointed";
 export type SurfaceOn = "both" | "housing" | "caps";
 // Bottle case: full cut/bore settings, or decorate a ready-made shell (text/pattern/color only).
 export type CaseEditMode = "full" | "decorate";
@@ -83,6 +84,13 @@ export const CASE_HOLE_STYLES: { value: CaseHoleStyle; label: string }[] = [
   { value: "heart", label: "Heart" },
   { value: "double", label: "Double hole" },
   { value: "d-ring", label: "D-ring" },
+];
+
+export const NUMBER_STYLES: { value: NumberStyle; label: string }[] = [
+  { value: "classic", label: "Classic (flag + foot)" },
+  { value: "no-foot", label: "Modern (no foot)" },
+  { value: "italic", label: "Italic" },
+  { value: "pointed", label: "Pointed flag" },
 ];
 
 export const CASE_SAMPLES: { value: CaseSample; label: string; hint: string }[] = [
@@ -266,6 +274,20 @@ export type ProductSettings = {
   tagSize: number;
   tagShape: TagShape;
   pattern: Pattern;
+  // Number keychain base (mm): numeral height, stem width, flag reach, foot width, corner
+  // rounding, and the raised border around the top face (0 width turns it off).
+  numberStyle: NumberStyle;
+  // Empty draws the 1 from the shape sliders; a font id traces `numberText` in that font.
+  numberFont: string;
+  numberText: string;
+  borderColor: string;
+  numberHeight: number;
+  numberStem: number;
+  numberFlag: number;
+  numberFoot: number;
+  numberRound: number;
+  borderWidth: number;
+  borderHeight: number;
 };
 
 export type NumberKey = {
@@ -290,7 +312,8 @@ export const CASE_GEOMETRY_KEYS = new Set<NumberKey>([
 
 export type Field =
   | { type: "text"; label: string; maxChars?: number; optional?: boolean }
-  | { type: "font" }
+  | { type: "font"; label?: string }
+  | { type: "number-font"; label: string }
   | { type: "number"; key: NumberKey; label: string; min: number; max: number; step: number }
   | { type: "select"; label: string; options: { value: Pattern; label: string }[] }
   | { type: "shapes"; label: string }
@@ -300,12 +323,13 @@ export type Field =
   | { type: "text-flow"; label: string }
   | { type: "link-style"; label: string }
   | { type: "loop-style"; label: string }
+  | { type: "number-style"; label: string }
   | { type: "surface"; label: string }
   | { type: "housing"; label: string }
   | { type: "model"; label: string }
   | { type: "case-model"; label: string }
   | { type: "charm" }
-  | { type: "colors"; text: string; base: string };
+  | { type: "colors"; text: string; base: string; border?: string };
 
 export type Product = {
   slug: string;
@@ -390,6 +414,17 @@ const shared = {
   tagSize: 48,
   tagShape: "circle" as TagShape,
   pattern: "vertical" as Pattern,
+  numberStyle: "classic" as NumberStyle,
+  numberFont: "",
+  numberText: "1",
+  borderColor: "#ffffff",
+  numberHeight: 70,
+  numberStem: 22,
+  numberFlag: 15,
+  numberFoot: 40,
+  numberRound: 1.5,
+  borderWidth: 1.6,
+  borderHeight: 1.2,
 };
 
 export const PRODUCTS: Product[] = [
@@ -437,6 +472,42 @@ export const PRODUCTS: Product[] = [
       { type: "number", key: "textThickness", label: "Letter thickness", min: 0.8, max: 3, step: 0.1 },
       { type: "number", key: "holeDiameter", label: "Hole diameter", min: 3, max: 8, step: 0.5 },
       { type: "colors", text: "Letter", base: "Tag" },
+    ],
+  },
+  {
+    slug: "number-keychain",
+    title: "Number Keychain",
+    summary: "A chunky number one with a raised border, a vertical name, and a ball-chain loop on top.",
+    button: "#f2b632",
+    settings: {
+      ...shared,
+      text: "Juan",
+      fontId: "lilita-one",
+      textColor: "#ffffff",
+      baseColor: "#f2b632",
+      letterHeight: 12,
+      textThickness: 1.4,
+      baseThickness: 3,
+      holeDiameter: 4,
+      borderColor: "#ffffff",
+    },
+    fields: [
+      { type: "text", label: "Name", maxChars: 14, optional: true },
+      { type: "font", label: "Name font" },
+      { type: "number-font", label: "Number font" },
+      { type: "number-style", label: "Number style" },
+      { type: "number", key: "numberHeight", label: "Number height", min: 40, max: 120, step: 1 },
+      { type: "number", key: "numberStem", label: "Stem width", min: 12, max: 40, step: 0.5 },
+      { type: "number", key: "numberFlag", label: "Flag length", min: 0, max: 35, step: 0.5 },
+      { type: "number", key: "numberFoot", label: "Foot width", min: 12, max: 80, step: 0.5 },
+      { type: "number", key: "numberRound", label: "Corner rounding", min: 0, max: 5, step: 0.1 },
+      { type: "number", key: "baseThickness", label: "Base thickness", min: 2, max: 6, step: 0.1 },
+      { type: "number", key: "borderWidth", label: "Border width (0 = off)", min: 0, max: 4, step: 0.1 },
+      { type: "number", key: "borderHeight", label: "Border height", min: 0.4, max: 3, step: 0.1 },
+      { type: "number", key: "letterHeight", label: "Name height", min: 6, max: 24, step: 0.5 },
+      { type: "number", key: "textThickness", label: "Name thickness", min: 0.6, max: 3, step: 0.1 },
+      { type: "number", key: "holeDiameter", label: "Chain hole", min: 3, max: 8, step: 0.5 },
+      { type: "colors", text: "Name", base: "Number", border: "Border" },
     ],
   },
   {

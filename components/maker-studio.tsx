@@ -15,6 +15,7 @@ import {
   CASE_GEOMETRY_KEYS,
   CASE_HOLE_STYLES,
   LOOP_STYLES,
+  NUMBER_STYLES,
   productBySlug,
   SURFACE_PATTERNS,
   TAG_GROUPS,
@@ -41,6 +42,9 @@ import { UndoRedoControls } from "@/components/undo-redo-controls";
 import { useUndoRedo } from "@/components/use-undo-redo";
 
 // "Drag the cut or the keyring tab to move it · " for whichever can be dragged.
+// Models built with the WebAssembly solid kernel, which has to finish loading first.
+const KERNEL_SLUGS = new Set(["model-clicker", "bottle-case", "katinko-case", "number-keychain"]);
+
 function dragHint(names: (string | null)[]) {
   const listed = names.filter((name): name is string => Boolean(name));
   if (!listed.length) return "";
@@ -95,13 +99,13 @@ export function MakerStudio({ slug }: { slug: string }) {
       void (async () => {
         try {
           const font = needsFont ? await fonts.load(current.fontId) : null;
+          const numberFont =
+            product.slug === "number-keychain" && current.numberFont ? await fonts.load(current.numberFont) : null;
           await Promise.all([...current.charms.map((charm) => charm.id), current.housingLogo].map(ensureCharmArt));
-          if (product.slug === "model-clicker" || product.slug === "bottle-case" || product.slug === "katinko-case") {
-            await ensureManifold();
-          }
+          if (KERNEL_SLUGS.has(product.slug)) await ensureManifold();
           if (product.slug === "bottle-case") await ensureCaseTemplates();
           if (cancel) return;
-          const next = buildProduct(product.slug, font, current, "preview");
+          const next = buildProduct(product.slug, font, current, "preview", { numberFont });
           if (cancel) {
             disposeModel(next);
             return;
@@ -148,6 +152,11 @@ export function MakerStudio({ slug }: { slug: string }) {
             if (merged.textColor === "#f6e7c1") merged.textColor = product.settings.textColor;
             if (!merged.caseHole) merged.caseHole = product.settings.caseHole;
             if (!merged.surface) merged.surface = product.settings.surface;
+          }
+          if (slug === "number-keychain") {
+            if (!(merged.baseThickness >= 2 && merged.baseThickness <= 6) || merged.baseThickness === 6) {
+              merged.baseThickness = product.settings.baseThickness;
+            }
           }
           // Mesh uploads are in-memory only — drop IDs that no longer resolve.
           // Built-in templates are re-applied by CaseModelField after ensureCaseTemplates().
@@ -256,11 +265,11 @@ export function MakerStudio({ slug }: { slug: string }) {
     setExporting(true);
     try {
       const font = needsFont ? await fonts.load(current.fontId) : null;
+      const numberFont =
+        active.slug === "number-keychain" && current.numberFont ? await fonts.load(current.numberFont) : null;
       await Promise.all([...current.charms.map((charm) => charm.id), current.housingLogo].map(ensureCharmArt));
-      if (active.slug === "model-clicker" || active.slug === "bottle-case" || active.slug === "katinko-case") {
-        await ensureManifold();
-      }
-      const printModel = buildProduct(active.slug, font, current, "print");
+      if (KERNEL_SLUGS.has(active.slug)) await ensureManifold();
+      const printModel = buildProduct(active.slug, font, current, "print", { numberFont });
       try {
         const file = await exportKeychain(
           printModel,
@@ -282,10 +291,10 @@ export function MakerStudio({ slug }: { slug: string }) {
     }
   }
 
-  async function onImportFont(file: File) {
+  async function onImportFont(file: File, key: "fontId" | "numberFont" = "fontId") {
     try {
       const id = await fonts.importFile(file);
-      patch({ fontId: id });
+      patch({ [key]: id } as Partial<ProductSettings>);
     } catch (reason) {
       fonts.setError(reason instanceof Error ? reason.message : "Could not import that font.");
     }
@@ -296,7 +305,10 @@ export function MakerStudio({ slug }: { slug: string }) {
     if (!font) return;
     if (!window.confirm(`Delete “${font.name}”?`)) return;
     void fonts.remove(id);
-    if (current.fontId === id) patch({ fontId: "luckiest-guy" });
+    const next: Partial<ProductSettings> = {};
+    if (current.fontId === id) next.fontId = "luckiest-guy";
+    if (current.numberFont === id) next.numberFont = "";
+    if (Object.keys(next).length) patch(next);
   }
 
   const visible = !needsText || settings.text.trim() || settings.charms.length ? model : null;
@@ -446,7 +458,7 @@ export function MakerStudio({ slug }: { slug: string }) {
           ) : null}
         </div>
         <p className="border-t border-[#f0f1f4] px-4 py-2 text-xs text-zinc-400">
-          {visible?.warnings[0] ?? "STL, OBJ, and 3MF are millimeters. 3MF and GLB keep the two colors."}
+          {visible?.warnings[0] ?? "STL, OBJ, and 3MF are millimeters. 3MF and GLB keep the colors."}
         </p>
       </section>
 
@@ -573,6 +585,29 @@ export function MakerStudio({ slug }: { slug: string }) {
                 </select>
                 <span className="mt-1 block text-xs text-zinc-400">
                   Tiles are plates with a raised letter. Blocks are the letters themselves, joined by a bar through a round hole so each letter can pivot. Letter distance sets the space between letters.
+                </span>
+              </label>
+            );
+          }
+          if (field.type === "number-style") {
+            if (settings.numberFont) return null;
+            return (
+              <label key="number-style" className="mb-3 block text-sm text-zinc-600" htmlFor={`${slug}-number-style`}>
+                {field.label}
+                <select
+                  id={`${slug}-number-style`}
+                  value={settings.numberStyle ?? "classic"}
+                  onChange={(event) => patch({ numberStyle: event.target.value as ProductSettings["numberStyle"] })}
+                  className="mt-1 h-10 w-full rounded-lg border border-[#e6e7ec] bg-[#fafafa] px-2 text-sm"
+                >
+                  {NUMBER_STYLES.map((style) => (
+                    <option key={style.value} value={style.value}>
+                      {style.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs text-zinc-400">
+                  Shape the 1 with the sliders below. The raised border follows the outline on the top face.
                 </span>
               </label>
             );
@@ -918,16 +953,48 @@ export function MakerStudio({ slug }: { slug: string }) {
           if (field.type === "font") {
             return (
               <div key="font" className="mb-3">
-                <p className="mb-1 text-sm text-zinc-600">Font</p>
+                <p className="mb-1 text-sm text-zinc-600">{field.label ?? "Font"}</p>
                 <FontField
                   id={`${slug}-font`}
                   fontId={settings.fontId}
                   imported={fonts.imported}
                   error={fonts.error}
                   onChange={(fontId) => patch({ fontId })}
-                  onImport={onImportFont}
+                  onImport={(file) => onImportFont(file)}
                   onDelete={onDeleteFont}
                 />
+              </div>
+            );
+          }
+          if (field.type === "number-font") {
+            return (
+              <div key="number-font" className="mb-3">
+                <p className="mb-1 text-sm text-zinc-600">{field.label}</p>
+                <FontField
+                  id={`${slug}-number-font`}
+                  fontId={settings.numberFont ?? ""}
+                  imported={fonts.imported}
+                  error={null}
+                  noneLabel="Custom shape (sliders)"
+                  onChange={(numberFont) => patch({ numberFont })}
+                  onImport={(file) => onImportFont(file, "numberFont")}
+                  onDelete={onDeleteFont}
+                />
+                {settings.numberFont ? (
+                  <label className="mt-2 block text-sm text-zinc-600" htmlFor={`${slug}-number-text`}>
+                    Number
+                    <input
+                      id={`${slug}-number-text`}
+                      value={settings.numberText ?? "1"}
+                      maxLength={3}
+                      onChange={(event) => patch({ numberText: event.target.value })}
+                      className="mt-1 h-10 w-full rounded-lg border border-[#e6e7ec] bg-[#fafafa] px-2 text-sm"
+                    />
+                    <span className="mt-1 block text-xs text-zinc-400">
+                      The base is traced from this font. Pick a bold font so the name fits inside.
+                    </span>
+                  </label>
+                ) : null}
               </div>
             );
           }
@@ -940,6 +1007,14 @@ export function MakerStudio({ slug }: { slug: string }) {
             if (field.key === "caseLoopHole" && !settings.caseLoop) return null;
             if (field.key === "casePushHoleDiameter" && !settings.casePushHole) return null;
             if (field.key === "holeDiameter" && slug === "clicker-keychain" && settings.loopStyle === "none") return null;
+            if (field.key === "numberFoot" && settings.numberStyle === "no-foot") return null;
+            if (
+              slug === "number-keychain" &&
+              settings.numberFont &&
+              (field.key === "numberStem" || field.key === "numberFlag" || field.key === "numberFoot")
+            )
+              return null;
+            if (field.key === "borderHeight" && slug === "number-keychain" && !(settings.borderWidth > 0)) return null;
             if (
               (field.key === "linkSize" || field.key === "letterGap") &&
               settings.linkStyle !== "block" &&
@@ -1037,6 +1112,14 @@ export function MakerStudio({ slug }: { slug: string }) {
                 value={settings.baseColor}
                 onChange={(baseColor) => patch({ baseColor })}
               />
+              {field.border ? (
+                <ColorRow
+                  id={`${slug}-border-color`}
+                  label={field.border}
+                  value={settings.borderColor ?? settings.textColor}
+                  onChange={(borderColor) => patch({ borderColor })}
+                />
+              ) : null}
             </div>
           );
         })}

@@ -12,9 +12,10 @@ type FontFieldProps = {
   onChange: (fontId: string) => void;
   onImport: (file: File) => Promise<void>;
   onDelete: (fontId: string) => void;
+  noneLabel?: string;
 };
 
-export function FontField({ id, fontId, imported, error, onChange, onImport, onDelete }: FontFieldProps) {
+export function FontField({ id, fontId, imported, error, onChange, onImport, onDelete, noneLabel }: FontFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const importedSelected = imported.some((font) => font.id === fontId);
 
@@ -27,6 +28,7 @@ export function FontField({ id, fontId, imported, error, onChange, onImport, onD
           onChange={(event) => onChange(event.target.value)}
           className="h-10 min-w-0 flex-1 rounded-lg border border-[#e6e7ec] bg-[#fafafa] px-2 text-sm"
         >
+          {noneLabel ? <option value="">{noneLabel}</option> : null}
           <optgroup label="Built in">
             {FONTS.map((font) => (
               <option key={font.id} value={font.id}>

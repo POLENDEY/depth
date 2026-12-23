@@ -57,6 +57,7 @@ export function buildProduct(
   font: Font | null,
   settings: ProductSettings,
   quality: MeshQuality,
+  extras: { numberFont?: Font | null } = {},
 ): KeychainModel {
   const curve = quality === "print" ? 16 : 10;
   switch (slug) {
@@ -64,6 +65,8 @@ export function buildProduct(
       return cableTag(requiredFont(font), settings, quality, curve);
     case "initial-keychain":
       return initialTag(requiredFont(font), settings, quality, curve);
+    case "number-keychain":
+      return numberKeychain(requiredFont(font), settings, quality, extras.numberFont ?? null);
     case "spotify-code":
       return spotifyKeychain(font, settings, quality);
     case "articulated-name":
@@ -397,6 +400,274 @@ function initialTag(font: Font, settings: ProductSettings, quality: MeshQuality,
   if (fit < 0.995) warnings.push("Letter height was reduced so it stays inside the tag.");
   warnings.push("The hole is at the top of the tag for a keyring.");
   return pack(letters, base, warnings);
+}
+
+// A thick numeral 1 standing upright: raised border around its top face, the name reading up the
+// stem, and a flat loop on top whose hole runs through the thickness for a ball chain.
+function numberKeychain(font: Font, settings: ProductSettings, quality: MeshQuality, numberFont: Font | null): KeychainModel {
+  const { CrossSection, Manifold } = manifoldKernel();
+  const preview = quality === "preview";
+  const segs = preview ? 40 : 80;
+  const fontMode = Boolean(settings.numberFont && numberFont);
+  const style = settings.numberStyle ?? "classic";
+  const height = clamp(settings.numberHeight ?? 70, 40, 120);
+  const stem = clamp(settings.numberStem ?? 22, 12, Math.min(40, height * 0.5));
+  const flag = clamp(settings.numberFlag ?? 15, 0, Math.min(35, height * 0.4));
+  const footed = !fontMode && style !== "no-foot";
+  const foot = footed ? clamp(settings.numberFoot ?? 40, stem + 4, Math.max(stem + 4, height * 0.9)) : stem;
+  const footH = footed ? clamp(height * 0.13, 5, 14) : 0;
+  const thickness = clamp(settings.baseThickness, 2, 6);
+  const round = clamp(settings.numberRound ?? 1.5, 0, Math.min(5, (fontMode ? height * 0.25 : stem) * 0.2));
+  const borderW = clamp(settings.borderWidth ?? 1.6, 0, Math.min(4, (fontMode ? height * 0.25 : stem) * 0.2));
+  const borderH = clamp(settings.borderHeight ?? 1.2, 0.4, 3);
+  const holeR = clamp(settings.holeDiameter, 3, 8) / 2;
+  const slant = !fontMode && style === "italic" ? 0.2 : 0;
+  const temps: { delete(): void }[] = [];
+  const keep = <T extends { delete(): void }>(item: T) => {
+    temps.push(item);
+    return item;
+  };
+  const shear = (x: number, y: number): [number, number] => [x + (y - height / 2) * slant, y];
+  const warnings: string[] = [];
+
+  try {
+    let outline: InstanceType<typeof CrossSection>;
+    if (fontMode && numberFont) {
+      const glyphText = Array.from((settings.numberText || "1").trim() || "1").slice(0, 3).join("");
+      const layout = layoutText(numberFont, glyphText, 40, quality, { maxChars: 3 });
+      warnings.push(...layout.warnings);
+      const glyphBox = boundsOf(layout.glyphs);
+      const scale = height / Math.max(0.1, glyphBox.maxY - glyphBox.minY);
+      const cx = (glyphBox.minX + glyphBox.maxX) / 2;
+      const divisions = preview ? 6 : 12;
+      const pieces = layout.shapes.map((shape) => {
+        const { shape: outer, holes } = shape.extractPoints(divisions);
+        const rings = [outer, ...holes]
+          .filter((ring) => ring.length >= 3)
+          .map((ring) => ring.map((point) => [(point.x - cx) * scale, (point.y - glyphBox.minY) * scale] as [number, number]));
+        return keep(new CrossSection(rings, "EvenOdd"));
+      });
+      outline = keep(CrossSection.union(pieces));
+      if (outline.isEmpty()) throw new Error("That font has no outline for this number. Try another font.");
+      const islands = outline.decompose();
+      islands.forEach(keep);
+      if (islands.length > 1) {
+        const box = outline.bounds();
+        const barH = clamp(height * 0.12, 4, 10);
+        const bar = keep(
+          new CrossSection(
+            [
+              [
+                [box.min[0], 0],
+                [box.max[0], 0],
+                [box.max[0], barH],
+                [box.min[0], barH],
+              ],
+            ],
+            "Positive",
+          ),
+        );
+        outline = keep(CrossSection.union([outline, bar]));
+        warnings.push("The separate pieces are joined by a bar along the bottom so they stay on the chain.");
+      }
+    } else {
+      const half = stem / 2;
+      const drop = flag * (style === "pointed" ? 0.95 : 0.7);
+      const flagT = clamp(stem * 0.6, 5, height * 0.25);
+      const flagReturn = Math.max(footH + 4, height - flagT - drop * 0.35);
+      const points: [number, number][] = footed
+        ? [
+            [-foot / 2, 0],
+            [foot / 2, 0],
+            [foot / 2, footH],
+            [half, footH],
+          ]
+        : [
+            [-half, 0],
+            [half, 0],
+          ];
+      points.push([half, height], [-half, height]);
+      if (flag > 0.5) {
+        if (style === "pointed") points.push([-half - flag, height - drop]);
+        else points.push([-half - flag, height - drop], [-half - flag, height - drop - flagT]);
+        points.push([-half, flagReturn]);
+      }
+      if (footed) points.push([-half, footH], [-foot / 2, footH]);
+      outline = keep(new CrossSection([points.map(([x, y]) => shear(x, y))], "Positive"));
+    }
+    if (round > 0.05) {
+      outline = keep(keep(outline.offset(-round, "Round", 2, segs)).offset(round, "Round", 2, segs));
+      outline = keep(keep(outline.offset(round * 0.6, "Round", 2, segs)).offset(-round * 0.6, "Round", 2, segs));
+    }
+    if (outline.isEmpty()) throw new Error("Could not build that number. Try less rounding.");
+
+    let body: Solid = keep(outline.extrude(thickness));
+
+    // The border is its own color, so it rides with the name instead of the base.
+    let rim: Solid | null = null;
+    if (borderW > 0.05) {
+      const inner = keep(outline.offset(-borderW, "Round", 2, segs));
+      rim = keep(keep(keep(outline.subtract(inner)).extrude(borderH + FUSE)).translate(0, 0, thickness - FUSE));
+    }
+
+    // Loop sits on the highest point of the number, thinner than the base and centered in its thickness.
+    const polygons = outline.toPolygons() as [number, number][][];
+    const top = outline.bounds().max[1];
+    let loopX: number;
+    let neckW: number;
+    const ringR = holeR + 2.4;
+    if (fontMode) {
+      // Center the loop on the solid span just under the highest point, so it never lands in a gap.
+      const points = polygons.flat();
+      const peak = points.reduce((best, point) => (point[1] > best[1] ? point : best), points[0]);
+      const probeY = top - 1.5;
+      const inside = (x: number) => insidePolygons(polygons, x, probeY);
+      let start = peak[0];
+      for (let offset = 0; offset <= 15 && !inside(start); offset += 0.2) {
+        if (inside(peak[0] - offset)) start = peak[0] - offset;
+        else if (inside(peak[0] + offset)) start = peak[0] + offset;
+      }
+      let left = start;
+      let right = start;
+      while (left - start > -40 && inside(left - 0.2)) left -= 0.2;
+      while (right - start < 40 && inside(right + 0.2)) right += 0.2;
+      loopX = (left + right) / 2;
+      neckW = clamp(right - left - 1, 3, ringR * 1.7);
+    } else {
+      loopX = shear(0, height)[0];
+      neckW = Math.min(stem - 2, ringR * 1.7);
+    }
+    const loopY = top + holeR + 0.8;
+    const loopT = Math.min(thickness, 4);
+    const ring = keep(CrossSection.circle(ringR, segs).translate([loopX, loopY]));
+    const neck = keep(
+      new CrossSection(
+        [
+          [
+            [loopX - neckW / 2, top - 2.5],
+            [loopX + neckW / 2, top - 2.5],
+            [loopX + neckW / 2, loopY],
+            [loopX - neckW / 2, loopY],
+          ],
+        ],
+        "Positive",
+      ),
+    );
+    const loopSection = keep(CrossSection.union([ring, neck]));
+    const loop = keep(keep(loopSection.extrude(loopT)).translate(0, 0, (thickness - loopT) / 2));
+    body = keep(Manifold.union([body, loop]));
+    const hole = keep(Manifold.cylinder(thickness + 4, holeR, holeR, segs, false).translate(loopX, loopY, -2));
+    body = keep(body.subtract(hole));
+
+    let nameGeometry: THREE.BufferGeometry | null = null;
+    const name = settings.text.trim();
+    if (name) {
+      const layout = layoutText(font, name, clamp(settings.letterHeight, 6, 24), quality, { maxChars: 14 });
+      warnings.push(...layout.warnings);
+      const bounds = boundsOf(layout.glyphs);
+      const textW = Math.max(0.1, bounds.maxX - bounds.minX);
+      const textH = Math.max(0.1, bounds.maxY - bounds.minY);
+      let spot: { x: number; y: number; fit: number } | null;
+      if (fontMode) {
+        const room = keep(outline.offset(-(borderW + 0.8), "Round", 2, segs));
+        spot = room.isEmpty() ? null : nameStrip(room.toPolygons() as [number, number][][], textW, textH);
+      } else {
+        const availLen = height - footH - borderW * 2 - 5;
+        const availW = stem - borderW * 2 - 2.4;
+        const midY = (footH + height) / 2;
+        spot = { x: shear(0, midY)[0], y: midY, fit: Math.min(1, availLen / textW, availW / textH) };
+      }
+      if (!spot || spot.fit < 0.2) {
+        warnings.push("The name does not fit inside this number. Try a bolder font, a bigger number, or a shorter name.");
+      } else {
+        if (spot.fit < 0.995) warnings.push("The name was scaled down so it stays inside the border.");
+        nameGeometry = extrudeShapes(layout.shapes, clamp(settings.textThickness, 0.6, 3) + FUSE, preview ? 8 : 14);
+        nameGeometry.translate(-(bounds.minX + bounds.maxX) / 2, -(bounds.minY + bounds.maxY) / 2, 0);
+        nameGeometry.scale(spot.fit, spot.fit, 1);
+        nameGeometry.rotateZ(Math.PI / 2);
+        nameGeometry.translate(spot.x, spot.y, thickness - FUSE);
+      }
+    }
+
+    if (body.isEmpty()) throw new Error("Could not build that number. Try a wider stem or less rounding.");
+    const base = plainGeometry(solidPositions(body));
+    const colored: { geometry: THREE.BufferGeometry; slot: number }[] = [];
+    if (nameGeometry) {
+      const flat = nameGeometry.index ? nameGeometry.toNonIndexed() : nameGeometry;
+      colored.push({ geometry: plainGeometry(flat.getAttribute("position").array as Float32Array), slot: 0 });
+      if (flat !== nameGeometry) flat.dispose();
+      nameGeometry.dispose();
+    }
+    if (rim) colored.push({ geometry: plainGeometry(solidPositions(rim)), slot: 1 });
+    let text: THREE.BufferGeometry;
+    if (!colored.length) text = emptyGeometry();
+    else if (!rim) text = colored[0].geometry;
+    else {
+      const merged = mergeGeometries(
+        colored.map((part) => part.geometry),
+        true,
+      );
+      if (!merged) throw new Error("Could not combine the name and border.");
+      merged.groups.forEach((group, index) => {
+        group.materialIndex = colored[index].slot;
+      });
+      merged.userData.lineSlots = true;
+      merged.userData.slotColors = [settings.textColor, settings.borderColor || settings.textColor];
+      for (const part of colored) part.geometry.dispose();
+      text = merged;
+    }
+    warnings.push("Print it lying flat, border side up. Thread a ball chain through the top loop.");
+    const holes: NonNullable<KeychainModel["holes"]> = [
+      { diameter: holeR * 2, at: [loopX, loopY, thickness / 2], axis: "z" },
+    ];
+    return pack(text, base, warnings, undefined, holes);
+  } finally {
+    for (const item of temps) item.delete();
+  }
+}
+
+// Where a name reading up the shape fits inside these outlines: the biggest scale (up to 1) at
+// which a strip textH wide and textW long stays inside, centered on the longest such strip.
+function nameStrip(polygons: [number, number][][], textW: number, textH: number) {
+  const step = 0.5;
+  const xs = polygons.flat().map(([x]) => x);
+  const ys = polygons.flat().map(([, y]) => y);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const cols = Math.ceil((Math.max(...xs) - minX) / step) + 1;
+  const rows = Math.ceil((Math.max(...ys) - minY) / step) + 1;
+  // Per-row running count of inside cells, so any column window checks in constant time.
+  const prefix = new Int32Array(rows * (cols + 1));
+  for (let row = 0; row < rows; row += 1) {
+    const y = minY + row * step;
+    for (let col = 0; col < cols; col += 1) {
+      const inside = insidePolygons(polygons, minX + col * step, y) ? 1 : 0;
+      prefix[row * (cols + 1) + col + 1] = prefix[row * (cols + 1) + col] + inside;
+    }
+  }
+  const rowClear = (row: number, from: number, to: number) =>
+    prefix[row * (cols + 1) + to + 1] - prefix[row * (cols + 1) + from] === to - from + 1;
+  for (let fit = 1; fit >= 0.2; fit -= 0.05) {
+    const halfCols = Math.ceil((textH * fit) / 2 / step);
+    const needRows = Math.ceil((textW * fit) / step) + 1;
+    let best: { x: number; y: number; length: number } | null = null;
+    for (let col = halfCols; col < cols - halfCols; col += 1) {
+      let start = -1;
+      for (let row = 0; row <= rows; row += 1) {
+        const clear = row < rows && rowClear(row, col - halfCols, col + halfCols);
+        if (clear && start < 0) start = row;
+        if (!clear && start >= 0) {
+          const length = row - start;
+          if (length >= needRows && (!best || length > best.length)) {
+            best = { x: minX + col * step, y: minY + ((start + row - 1) / 2) * step, length };
+          }
+          start = -1;
+        }
+      }
+    }
+    if (best) return { x: best.x, y: best.y, fit };
+  }
+  return null;
 }
 
 function tagShapeOf(shape: TagShape): TagShape {

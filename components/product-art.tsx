@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 export function ProductArt({ slug }: { slug: string }) {
   if (slug === "name-keychain") return <KeychainArt />;
   if (slug === "initial-keychain") return <InitialArt />;
+  if (slug === "number-keychain") return <NumberArt />;
   if (slug === "spotify-code") return <SpotifyArt />;
   if (slug === "cable-tag") return <CableArt />;
   if (slug === "articulated-name") return <ArticulatedArt />;
@@ -163,6 +164,20 @@ function ModelClickerArt() {
       <polygon points={star} fill="#facc15" />
       <circle cx="160" cy="66" r="7" fill="#eef0f3" />
       <circle cx="160" cy="44" r="20" fill="none" stroke="#9ca3af" strokeWidth="4" />
+    </Scene>
+  );
+}
+
+function NumberArt() {
+  const one = "M132 36h56v156h30v28h-112v-28h26v-110l-28 16v-30z";
+  return (
+    <Scene id="number" from="#f7f3ea" to="#ece4d4">
+      <circle cx="160" cy="22" r="11" fill="none" stroke="#d99a1c" strokeWidth="6" />
+      <path d={one} fill="#d99a1c" transform="translate(5 5)" />
+      <path d={one} fill="#f2b632" stroke="#d99a1c" strokeWidth="5" strokeLinejoin="round" />
+      <text x="168" y="186" transform="rotate(-90 168 186)" fill="#ffffff" fontFamily="Lilita One, sans-serif" fontSize="32">
+        Juan
+      </text>
     </Scene>
   );
 }
